@@ -264,3 +264,47 @@ describe('concurrent editing', () => {
     expect((b.getShapes() as BoxShape[]).length).toBe(0);
   });
 });
+
+describe('Board.resizeShape', () => {
+  it('writes the patch, replaces freehand points and syncs to peers in one update', () => {
+    const [a, b] = linkedBoards();
+    const id = a.addShape({ type: 'freehand', x: 0, y: 0, points: [0, 0, 10, 10], ...style });
+    let updates = 0;
+    b.subscribe(() => updates++);
+    a.resizeShape(id, { x: 5, y: 5, points: [0, 0, 20, 20] });
+    expect(updates).toBe(1);
+    expect(b.getShape(id)).toMatchObject({ x: 5, y: 5, points: [0, 0, 20, 20] } satisfies Partial<FreehandShape>);
+  });
+
+  it('ignores fields that do not belong to the shape type and non-finite values', () => {
+    const board = new Board(new Y.Doc());
+    const id = board.addShape(box());
+    board.resizeShape(id, { w: 40, h: Number.NaN, x1: 3, fontSize: 9 });
+    const m = board.shapes.get(id)!;
+    expect(m.get('w')).toBe(40);
+    expect(m.get('h')).toBe(10);
+    expect(m.has('x1')).toBe(false);
+    expect(m.has('fontSize')).toBe(false);
+  });
+
+  it('is undone as one step and ignores unknown ids', () => {
+    const board = new Board(new Y.Doc());
+    const id = board.addShape(box());
+    board.checkpoint();
+    board.resizeShape(id, { w: 20 });
+    board.resizeShape(id, { w: 30, h: 30 });
+    board.checkpoint();
+    board.resizeShape('missing', { w: 1 });
+    board.undo();
+    expect(board.getShape(id)).toMatchObject({ w: 10, h: 10 } satisfies Partial<BoxShape>);
+  });
+
+  it('keeps a concurrent recolour by a peer', () => {
+    const [a, b] = linkedBoards();
+    const id = a.addShape(box());
+    b.setStyle([id], { stroke: '#e03131' });
+    a.resizeShape(id, { w: 50 });
+    expect(a.getShape(id)).toMatchObject({ w: 50, stroke: '#e03131' });
+    expect(b.getShape(id)).toMatchObject({ w: 50, stroke: '#e03131' });
+  });
+});

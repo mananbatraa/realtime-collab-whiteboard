@@ -9,6 +9,7 @@ import type { Board } from '../board/board';
 import { panBy, screenToWorld, zoomAt, type Camera } from '../board/camera';
 import { isDragTool, MIN_DRAG_PX, shapeFromDrag, type DragTool } from '../board/draft';
 import { normalizeRect, shapeAt, shapeBounds, shapesInMarquee } from '../board/geometry';
+import { cursorFor, handleAt, handlesFor, resizeShape, type Handle } from '../board/resize';
 import type { Point, Shape, ShapeStyle, TextShape, Tool } from '../board/types';
 import type { Peer } from '../collab/presence';
 import { Cursors } from './Cursors';
@@ -20,6 +21,7 @@ type Gesture =
   | { kind: 'draw'; tool: DragTool; id: string | null; start: Point; startScreen: Point }
   | { kind: 'freehand'; id: string }
   | { kind: 'move'; ids: string[]; last: Point; moved: boolean }
+  | { kind: 'resize'; id: string; handle: Handle; original: Shape }
   | { kind: 'marquee'; start: Point; additive: boolean; base: Set<string> }
   | { kind: 'erase' };
 
@@ -46,6 +48,9 @@ export interface CanvasProps {
 }
 
 const SELECTION_PAD = 4;
+/** Resize handle size and grab radius, in screen pixels. */
+const HANDLE_PX = 8;
+const HANDLE_GRAB_PX = 9;
 
 export function Canvas({
   board,
@@ -71,6 +76,7 @@ export function Canvas({
     setTextEditState(next);
   };
   const [spaceHeld, setSpaceHeld] = useState(false);
+  const [hoverHandle, setHoverHandle] = useState<Handle | null>(null);
   const cameraRef = useRef(camera);
   cameraRef.current = camera;
 
@@ -115,6 +121,13 @@ export function Canvas({
   };
   const worldPoint = (e: { clientX: number; clientY: number }) => screenToWorld(camera, screenPoint(e));
   const tolerance = 6 / camera.zoom;
+
+  /** The one selected shape, when exactly one is selected: only it gets resize handles. */
+  const resizable = (): Shape | null => {
+    if (tool !== 'select' || selection.size !== 1) return null;
+    const [id] = selection;
+    return board.getShape(id!) ?? null;
+  };
 
   const eraseAt = (p: Point) => {
     const hit = shapeAt(board.getShapes(), p, tolerance);
@@ -189,6 +202,13 @@ export function Canvas({
         return;
       }
       case 'select': {
+        const target = resizable();
+        const handle = target && handleAt(target, p, HANDLE_GRAB_PX / camera.zoom);
+        if (target && handle) {
+          board.checkpoint();
+          gesture.current = { kind: 'resize', id: target.id, handle, original: target };
+          return;
+        }
         const hit = shapeAt(board.getShapes(), p, tolerance);
         if (hit) {
           let next = selection;
@@ -253,6 +273,10 @@ export function Canvas({
         }
         return;
       }
+      case 'resize': {
+        board.resizeShape(g.id, resizeShape(g.original, g.handle, p, e.shiftKey));
+        return;
+      }
       case 'marquee': {
         setMarquee({ a: g.start, b: p });
         const inside = shapesInMarquee(board.getShapes(), g.start, p).map((s) => s.id);
@@ -262,8 +286,12 @@ export function Canvas({
       case 'erase':
         eraseAt(p);
         return;
-      case 'none':
+      case 'none': {
+        const target = resizable();
+        const handle = target ? handleAt(target, p, HANDLE_GRAB_PX / camera.zoom) : null;
+        if (handle !== hoverHandle) setHoverHandle(handle);
         return;
+      }
     }
   };
 
@@ -280,6 +308,7 @@ export function Canvas({
         board.checkpoint();
         break;
       case 'move':
+      case 'resize':
       case 'erase':
         board.checkpoint();
         break;
@@ -303,8 +332,17 @@ export function Canvas({
   const peerSelections = peers.flatMap((peer) =>
     shapes.filter((s) => peer.selection.includes(s.id)).map((s) => ({ peer, shape: s })),
   );
+  const activeHandle = gesture.current.kind === 'resize' ? gesture.current.handle : hoverHandle;
   const cursorStyle =
-    tool === 'hand' || spaceHeld ? 'grab' : tool === 'select' ? 'default' : tool === 'text' ? 'text' : 'crosshair';
+    tool === 'hand' || spaceHeld
+      ? 'grab'
+      : tool === 'select'
+        ? activeHandle && selected.length === 1
+          ? cursorFor(activeHandle)
+          : 'default'
+        : tool === 'text'
+          ? 'text'
+          : 'crosshair';
   const editingId = textEdit?.id;
 
   return (
@@ -348,6 +386,9 @@ export function Canvas({
           {selected.map((s) => (
             <SelectionBox key={s.id} shape={s} color="var(--accent)" zoom={camera.zoom} />
           ))}
+          {tool === 'select' && selected.length === 1 && editingId !== selected[0]!.id && (
+            <ResizeHandles shape={selected[0]!} zoom={camera.zoom} />
+          )}
           {marquee && (
             <rect
               {...(({ x, y, w, h }) => ({ x, y, width: w, height: h }))(normalizeRect(marquee.a, marquee.b))}
@@ -400,6 +441,27 @@ function SelectionBox({
       pointerEvents="none"
       data-testid={dashed ? 'peer-selection' : 'selection'}
     />
+  );
+}
+
+function ResizeHandles({ shape, zoom }: { shape: Shape; zoom: number }) {
+  const size = HANDLE_PX / zoom;
+  return (
+    <g pointerEvents="none">
+      {handlesFor(shape).map(({ handle, point }) => (
+        <rect
+          key={handle}
+          className="resize-handle"
+          x={point.x - size / 2}
+          y={point.y - size / 2}
+          width={size}
+          height={size}
+          rx={handle === 'start' || handle === 'end' ? size / 2 : 1.5 / zoom}
+          strokeWidth={1.5 / zoom}
+          data-testid={`resize-handle-${handle}`}
+        />
+      ))}
+    </g>
   );
 }
 

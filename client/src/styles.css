@@ -75,6 +75,11 @@ button {
   stroke: var(--accent);
 }
 
+.resize-handle {
+  fill: var(--panel);
+  stroke: var(--accent);
+}
+
 .topbar {
   position: absolute;
   top: 12px;

@@ -1,5 +1,6 @@
 import * as Y from 'yjs';
 import { simplifyPoints } from './geometry';
+import type { ResizePatch } from './resize';
 import type { NewShape, Shape, ShapeStyle } from './types';
 
 /**
@@ -190,6 +191,28 @@ export class Board {
     this.transact(() => {
       pts.delete(0, pts.length);
       pts.push(simplified);
+    });
+  }
+
+  /**
+   * Applies a resize patch (see `resizeShape`). A `points` entry replaces a
+   * freehand stroke's points in the same transaction, so peers never see the
+   * stroke at its new origin with its old scale.
+   */
+  resizeShape(id: string, patch: ResizePatch): void {
+    const m = this.shapes.get(id);
+    if (!m) return;
+    const { points, ...fields } = patch;
+    this.transact(() => {
+      for (const [key, value] of Object.entries(fields)) {
+        if (!isFiniteNumber(value) || !(NUMBER_FIELDS[m.get('type') as Shape['type']] ?? []).includes(key)) continue;
+        if (m.get(key) !== value) m.set(key, value);
+      }
+      const pts = m.get('points');
+      if (points && pts instanceof Y.Array && points.every(isFiniteNumber)) {
+        pts.delete(0, pts.length);
+        pts.push(points);
+      }
     });
   }
 
