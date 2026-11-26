@@ -1,0 +1,296 @@
+import * as Y from 'yjs';
+import { simplifyPoints } from './geometry';
+import type { NewShape, Shape, ShapeStyle } from './types';
+
+/**
+ * Transaction origin for edits made by this client. The UndoManager only
+ * tracks this origin, so undo/redo never reverts somebody else's work.
+ */
+export const LOCAL_ORIGIN = Symbol('local-user');
+
+type YShape = Y.Map<unknown>;
+
+const NUMBER_FIELDS: Record<Shape['type'], readonly string[]> = {
+  rect: ['x', 'y', 'w', 'h'],
+  ellipse: ['x', 'y', 'w', 'h'],
+  line: ['x1', 'y1', 'x2', 'y2'],
+  arrow: ['x1', 'y1', 'x2', 'y2'],
+  freehand: ['x', 'y'],
+  text: ['x', 'y', 'fontSize'],
+};
+
+const isFiniteNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+/**
+ * Reads a shape out of its Y.Map. Returns null for anything malformed, so a
+ * buggy or malicious peer can't crash every other client's renderer.
+ */
+export function readShape(id: string, m: YShape): Shape | null {
+  const type = m.get('type');
+  if (typeof type !== 'string' || !(type in NUMBER_FIELDS)) return null;
+  const t = type as Shape['type'];
+  const out: Record<string, unknown> = {
+    id,
+    type: t,
+    z: isFiniteNumber(m.get('z')) ? m.get('z') : 0,
+    stroke: typeof m.get('stroke') === 'string' ? m.get('stroke') : '#1e1e1e',
+    fill: typeof m.get('fill') === 'string' ? m.get('fill') : 'transparent',
+    strokeWidth: isFiniteNumber(m.get('strokeWidth')) ? m.get('strokeWidth') : 2,
+  };
+  for (const field of NUMBER_FIELDS[t]) {
+    const v = m.get(field);
+    if (!isFiniteNumber(v)) return null;
+    out[field] = v;
+  }
+  if (t === 'freehand') {
+    const pts = m.get('points');
+    if (!(pts instanceof Y.Array)) return null;
+    const arr = pts.toArray();
+    if (!arr.every(isFiniteNumber) || arr.length < 2) return null;
+    out.points = arr.length % 2 === 0 ? arr : arr.slice(0, -1);
+  }
+  if (t === 'text') {
+    const text = m.get('text');
+    if (typeof text !== 'string') return null;
+    out.text = text;
+  }
+  return out as unknown as Shape;
+}
+
+function newId(): string {
+  return typeof crypto !== 'undefined' && 'randomUUID' in crypto
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export type ShapePatch = Partial<Omit<Shape, 'id' | 'type' | 'points'>> & Record<string, unknown>;
+
+/**
+ * The whiteboard document model, on top of a Y.Doc.
+ *
+ * Layout: `doc.getMap('shapes')` maps shape id -> Y.Map of fields. Each shape
+ * being its own Y.Map means concurrent edits to different properties of the
+ * same shape (one user moves it, another recolours it) both survive. Stacking
+ * uses a numeric `z` on each shape instead of a shared ordered list, so two
+ * users reordering at once can't conflict; ties break by id.
+ */
+export class Board {
+  readonly shapes: Y.Map<YShape>;
+  readonly undoManager: Y.UndoManager;
+  private cache: Shape[] | null = null;
+  private readonly listeners = new Set<() => void>();
+
+  constructor(readonly doc: Y.Doc) {
+    this.shapes = doc.getMap<YShape>('shapes');
+    this.undoManager = new Y.UndoManager(this.shapes, {
+      trackedOrigins: new Set([LOCAL_ORIGIN]),
+      captureTimeout: 400,
+    });
+    this.shapes.observeDeep(() => {
+      this.cache = null;
+      this.listeners.forEach((l) => l());
+    });
+    // Undo/redo availability changes without the shapes changing (e.g. a
+    // capture boundary), so notify on stack changes too.
+    const notify = () => this.listeners.forEach((l) => l());
+    this.undoManager.on('stack-item-added', notify);
+    this.undoManager.on('stack-item-popped', notify);
+    this.undoManager.on('stack-cleared', notify);
+  }
+
+  /** Subscribe to any change; returns an unsubscribe function. */
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  /** All valid shapes, bottom to top. Cached until the next change. */
+  getShapes = (): Shape[] => {
+    if (!this.cache) {
+      const list: Shape[] = [];
+      this.shapes.forEach((m, id) => {
+        const s = readShape(id, m);
+        if (s) list.push(s);
+      });
+      list.sort((a, b) => a.z - b.z || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      this.cache = list;
+    }
+    return this.cache;
+  };
+
+  getShape(id: string): Shape | null {
+    const m = this.shapes.get(id);
+    return m ? readShape(id, m) : null;
+  }
+
+  private topZ(): number {
+    let max = 0;
+    this.shapes.forEach((m) => {
+      const z = m.get('z');
+      if (isFiniteNumber(z) && z > max) max = z;
+    });
+    return max;
+  }
+
+  private transact(fn: () => void): void {
+    this.doc.transact(fn, LOCAL_ORIGIN);
+  }
+
+  /** Adds a shape on top of the stack and returns its id. */
+  addShape(shape: NewShape, id: string = newId()): string {
+    this.transact(() => {
+      const m = new Y.Map<unknown>();
+      for (const [key, value] of Object.entries(shape)) {
+        if (key === 'points') {
+          const arr = new Y.Array<number>();
+          arr.push(value as number[]);
+          m.set('points', arr);
+        } else {
+          m.set(key, value);
+        }
+      }
+      m.set('z', this.topZ() + 1);
+      this.shapes.set(id, m);
+    });
+    return id;
+  }
+
+  /** Sets fields on a shape; unknown ids are ignored (it may have been deleted by a peer). */
+  updateShape(id: string, patch: ShapePatch): void {
+    const m = this.shapes.get(id);
+    if (!m) return;
+    this.transact(() => {
+      for (const [key, value] of Object.entries(patch)) {
+        if (key === 'id' || key === 'type' || key === 'points') continue;
+        if (value !== undefined && m.get(key) !== value) m.set(key, value);
+      }
+    });
+  }
+
+  /** Appends points (absolute board coordinates) to a freehand stroke. */
+  appendPoints(id: string, absolute: readonly number[]): void {
+    const m = this.shapes.get(id);
+    const pts = m?.get('points');
+    if (!m || !(pts instanceof Y.Array)) return;
+    const ox = m.get('x') as number;
+    const oy = m.get('y') as number;
+    const rel: number[] = [];
+    for (let i = 0; i + 1 < absolute.length; i += 2) rel.push(absolute[i]! - ox, absolute[i + 1]! - oy);
+    this.transact(() => pts.push(rel));
+  }
+
+  /** Replaces a finished stroke's points with a simplified version. */
+  simplifyStroke(id: string, epsilon = 0.75): void {
+    const m = this.shapes.get(id);
+    const pts = m?.get('points');
+    if (!(pts instanceof Y.Array)) return;
+    const current = pts.toArray() as number[];
+    const simplified = simplifyPoints(current, epsilon);
+    if (simplified.length === current.length) return;
+    this.transact(() => {
+      pts.delete(0, pts.length);
+      pts.push(simplified);
+    });
+  }
+
+  moveShapes(ids: Iterable<string>, dx: number, dy: number): void {
+    if (dx === 0 && dy === 0) return;
+    this.transact(() => {
+      for (const id of ids) {
+        const m = this.shapes.get(id);
+        const type = m?.get('type');
+        if (!m) continue;
+        const shift = (key: string, d: number) => {
+          const v = m.get(key);
+          if (isFiniteNumber(v)) m.set(key, v + d);
+        };
+        if (type === 'line' || type === 'arrow') {
+          shift('x1', dx);
+          shift('y1', dy);
+          shift('x2', dx);
+          shift('y2', dy);
+        } else {
+          shift('x', dx);
+          shift('y', dy);
+        }
+      }
+    });
+  }
+
+  setStyle(ids: Iterable<string>, style: Partial<ShapeStyle>): void {
+    this.transact(() => {
+      for (const id of ids) this.updateShape(id, style);
+    });
+  }
+
+  deleteShapes(ids: Iterable<string>): void {
+    this.transact(() => {
+      for (const id of ids) this.shapes.delete(id);
+    });
+  }
+
+  /** Copies shapes, offset by (dx, dy). Returns the new ids. */
+  duplicate(ids: Iterable<string>, dx = 16, dy = 16): string[] {
+    const created: string[] = [];
+    this.transact(() => {
+      for (const id of ids) {
+        const s = this.getShape(id);
+        if (!s) continue;
+        const { id: _id, z: _z, ...rest } = s;
+        const copyId = this.addShape(rest as NewShape);
+        this.moveShapes([copyId], dx, dy);
+        created.push(copyId);
+      }
+    });
+    return created;
+  }
+
+  bringToFront(ids: Iterable<string>): void {
+    this.transact(() => {
+      let z = this.topZ();
+      for (const id of ids) this.shapes.get(id)?.set('z', ++z);
+    });
+  }
+
+  sendToBack(ids: Iterable<string>): void {
+    this.transact(() => {
+      let min = Infinity;
+      this.shapes.forEach((m) => {
+        const z = m.get('z');
+        if (isFiniteNumber(z) && z < min) min = z;
+      });
+      let z = (min === Infinity ? 0 : min) - 1;
+      for (const id of ids) this.shapes.get(id)?.set('z', z--);
+    });
+  }
+
+  clear(): void {
+    this.transact(() => this.shapes.clear());
+  }
+
+  /** Ends the current undo capture group so the next edit is its own step. */
+  checkpoint(): void {
+    this.undoManager.stopCapturing();
+  }
+
+  undo(): void {
+    this.undoManager.undo();
+  }
+
+  redo(): void {
+    this.undoManager.redo();
+  }
+
+  get canUndo(): boolean {
+    return this.undoManager.canUndo();
+  }
+
+  get canRedo(): boolean {
+    return this.undoManager.canRedo();
+  }
+
+  destroy(): void {
+    this.undoManager.destroy();
+    this.listeners.clear();
+  }
+}

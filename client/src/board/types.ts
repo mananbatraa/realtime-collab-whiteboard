@@ -1,0 +1,71 @@
+/** A point in board (world) coordinates. */
+export interface Point {
+  x: number;
+  y: number;
+}
+
+export interface Bounds {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+export interface ShapeStyle {
+  stroke: string;
+  fill: string;
+  strokeWidth: number;
+}
+
+interface ShapeBase extends ShapeStyle {
+  id: string;
+  /** Stacking order. Ties (concurrent "bring to front") break by id. */
+  z: number;
+}
+
+export interface BoxShape extends ShapeBase {
+  type: 'rect' | 'ellipse';
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface LineShape extends ShapeBase {
+  type: 'line' | 'arrow';
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+export interface FreehandShape extends ShapeBase {
+  type: 'freehand';
+  /** Origin; `points` are relative to it, so moving a stroke is O(1). */
+  x: number;
+  y: number;
+  /** Flattened relative coordinates: [x0, y0, x1, y1, ...]. */
+  points: number[];
+}
+
+export interface TextShape extends ShapeBase {
+  type: 'text';
+  x: number;
+  y: number;
+  text: string;
+  fontSize: number;
+}
+
+export type Shape = BoxShape | LineShape | FreehandShape | TextShape;
+export type ShapeType = Shape['type'];
+
+/** A shape as it is created, before the board assigns id and z. */
+export type NewShape =
+  | Omit<BoxShape, 'id' | 'z'>
+  | Omit<LineShape, 'id' | 'z'>
+  | Omit<FreehandShape, 'id' | 'z'>
+  | Omit<TextShape, 'id' | 'z'>;
+
+export type Tool = 'select' | 'hand' | 'rect' | 'ellipse' | 'line' | 'arrow' | 'freehand' | 'text' | 'eraser';
+
+export const SHAPE_TYPES: readonly ShapeType[] = ['rect', 'ellipse', 'line', 'arrow', 'freehand', 'text'];

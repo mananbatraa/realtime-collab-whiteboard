@@ -1,0 +1,417 @@
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import type { Board } from '../board/board';
+import { panBy, screenToWorld, zoomAt, type Camera } from '../board/camera';
+import { isDragTool, MIN_DRAG_PX, shapeFromDrag, type DragTool } from '../board/draft';
+import { normalizeRect, shapeAt, shapeBounds, shapesInMarquee } from '../board/geometry';
+import type { Point, Shape, ShapeStyle, TextShape, Tool } from '../board/types';
+import type { Peer } from '../collab/presence';
+import { Cursors } from './Cursors';
+import { ShapeView } from './ShapeView';
+
+type Gesture =
+  | { kind: 'none' }
+  | { kind: 'pan'; last: Point }
+  | { kind: 'draw'; tool: DragTool; id: string | null; start: Point; startScreen: Point }
+  | { kind: 'freehand'; id: string }
+  | { kind: 'move'; ids: string[]; last: Point; moved: boolean }
+  | { kind: 'marquee'; start: Point; additive: boolean; base: Set<string> }
+  | { kind: 'erase' };
+
+interface TextEdit {
+  /** Existing shape being edited, or null for a new one. */
+  id: string | null;
+  x: number;
+  y: number;
+  value: string;
+}
+
+export interface CanvasProps {
+  board: Board;
+  shapes: Shape[];
+  tool: Tool;
+  style: ShapeStyle;
+  camera: Camera;
+  onCameraChange(camera: Camera): void;
+  selection: ReadonlySet<string>;
+  onSelectionChange(selection: Set<string>): void;
+  peers: Peer[];
+  onCursorMove(point: Point | null): void;
+  fontSize?: number;
+}
+
+const SELECTION_PAD = 4;
+
+export function Canvas({
+  board,
+  shapes,
+  tool,
+  style,
+  camera,
+  onCameraChange,
+  selection,
+  onSelectionChange,
+  peers,
+  onCursorMove,
+  fontSize = 20,
+}: CanvasProps) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const gesture = useRef<Gesture>({ kind: 'none' });
+  const [marquee, setMarquee] = useState<{ a: Point; b: Point } | null>(null);
+  const [textEdit, setTextEditState] = useState<TextEdit | null>(null);
+  // Mirrors textEdit so commit (fired by Enter, blur and canvas clicks) runs once.
+  const textEditRef = useRef<TextEdit | null>(null);
+  const setTextEdit = (next: TextEdit | null) => {
+    textEditRef.current = next;
+    setTextEditState(next);
+  };
+  const [spaceHeld, setSpaceHeld] = useState(false);
+  const cameraRef = useRef(camera);
+  cameraRef.current = camera;
+
+  // Holding space temporarily switches to panning, like most canvas apps.
+  useEffect(() => {
+    const isTyping = (e: KeyboardEvent) =>
+      e.target instanceof HTMLElement && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA');
+    const down = (e: KeyboardEvent) => {
+      if (e.code === 'Space' && !isTyping(e)) setSpaceHeld(true);
+    };
+    const up = (e: KeyboardEvent) => {
+      if (e.code === 'Space') setSpaceHeld(false);
+    };
+    window.addEventListener('keydown', down);
+    window.addEventListener('keyup', up);
+    return () => {
+      window.removeEventListener('keydown', down);
+      window.removeEventListener('keyup', up);
+    };
+  }, []);
+
+  // Wheel: pan; Ctrl/Cmd + wheel (and trackpad pinch): zoom around the pointer.
+  // Registered natively because React's wheel listener is passive.
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const p = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+      const cam = cameraRef.current;
+      if (e.ctrlKey || e.metaKey) onCameraChange(zoomAt(cam, p, Math.exp(-e.deltaY * 0.01)));
+      else onCameraChange(panBy(cam, -e.deltaX, -e.deltaY));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [onCameraChange]);
+
+  const screenPoint = (e: { clientX: number; clientY: number }): Point => {
+    const rect = rootRef.current!.getBoundingClientRect();
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  };
+  const worldPoint = (e: { clientX: number; clientY: number }) => screenToWorld(camera, screenPoint(e));
+  const tolerance = 6 / camera.zoom;
+
+  const eraseAt = (p: Point) => {
+    const hit = shapeAt(board.getShapes(), p, tolerance);
+    if (hit) board.deleteShapes([hit.id]);
+  };
+
+  const commitText = () => {
+    const edit = textEditRef.current;
+    if (!edit) return;
+    setTextEdit(null);
+    const value = edit.value.replace(/\s+$/, '');
+    board.checkpoint();
+    if (edit.id) {
+      if (value) board.updateShape(edit.id, { text: value });
+      else board.deleteShapes([edit.id]);
+    } else if (value) {
+      const id = board.addShape({ type: 'text', x: edit.x, y: edit.y, text: value, fontSize, ...style, fill: 'transparent' });
+      onSelectionChange(new Set([id]));
+    }
+    board.checkpoint();
+  };
+
+  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 && e.button !== 1) return;
+    // Keep focus handling in our hands: without this the browser's default
+    // mousedown focus change would immediately blur a just-opened text editor.
+    e.preventDefault();
+    if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
+      document.activeElement.blur();
+    }
+    if (textEditRef.current) {
+      commitText();
+      return;
+    }
+    rootRef.current?.setPointerCapture?.(e.pointerId);
+    const p = worldPoint(e);
+
+    if (e.button === 1 || tool === 'hand' || spaceHeld) {
+      gesture.current = { kind: 'pan', last: screenPoint(e) };
+      return;
+    }
+
+    if (isDragTool(tool)) {
+      board.checkpoint();
+      gesture.current = { kind: 'draw', tool, id: null, start: p, startScreen: screenPoint(e) };
+      return;
+    }
+
+    switch (tool) {
+      case 'freehand': {
+        board.checkpoint();
+        const id = board.addShape({ type: 'freehand', x: p.x, y: p.y, points: [0, 0], ...style, fill: 'transparent' });
+        gesture.current = { kind: 'freehand', id };
+        return;
+      }
+      case 'text': {
+        setTextEdit({ id: null, x: p.x, y: p.y, value: '' });
+        return;
+      }
+      case 'eraser': {
+        board.checkpoint();
+        gesture.current = { kind: 'erase' };
+        eraseAt(p);
+        return;
+      }
+      case 'select': {
+        const hit = shapeAt(shapes, p, tolerance);
+        if (hit) {
+          let next = selection;
+          if (e.shiftKey) {
+            const toggled = new Set(selection);
+            if (toggled.has(hit.id)) toggled.delete(hit.id);
+            else toggled.add(hit.id);
+            next = toggled;
+            onSelectionChange(toggled);
+          } else if (!selection.has(hit.id)) {
+            next = new Set([hit.id]);
+            onSelectionChange(next as Set<string>);
+          }
+          if (next.has(hit.id)) {
+            board.checkpoint();
+            gesture.current = { kind: 'move', ids: [...next], last: p, moved: false };
+          }
+        } else {
+          const base = e.shiftKey ? new Set(selection) : new Set<string>();
+          if (!e.shiftKey) onSelectionChange(base);
+          gesture.current = { kind: 'marquee', start: p, additive: e.shiftKey, base };
+          setMarquee({ a: p, b: p });
+        }
+        return;
+      }
+      default:
+        return;
+    }
+  };
+
+  const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const p = worldPoint(e);
+    onCursorMove(p);
+    const g = gesture.current;
+    switch (g.kind) {
+      case 'pan': {
+        const s = screenPoint(e);
+        onCameraChange(panBy(camera, s.x - g.last.x, s.y - g.last.y));
+        g.last = s;
+        return;
+      }
+      case 'draw': {
+        const s = screenPoint(e);
+        const far = Math.hypot(s.x - g.startScreen.x, s.y - g.startScreen.y) >= MIN_DRAG_PX;
+        if (!g.id && !far) return;
+        const draft = shapeFromDrag(g.tool, g.start, p, style, e.shiftKey);
+        if (!g.id) g.id = board.addShape(draft);
+        else board.updateShape(g.id, draft);
+        return;
+      }
+      case 'freehand': {
+        board.appendPoints(g.id, [p.x, p.y]);
+        return;
+      }
+      case 'move': {
+        const dx = p.x - g.last.x;
+        const dy = p.y - g.last.y;
+        if (dx !== 0 || dy !== 0) {
+          board.moveShapes(g.ids, dx, dy);
+          g.last = p;
+          g.moved = true;
+        }
+        return;
+      }
+      case 'marquee': {
+        setMarquee({ a: g.start, b: p });
+        const inside = shapesInMarquee(shapes, g.start, p).map((s) => s.id);
+        onSelectionChange(new Set([...g.base, ...inside]));
+        return;
+      }
+      case 'erase':
+        eraseAt(p);
+        return;
+      case 'none':
+        return;
+    }
+  };
+
+  const endGesture = () => {
+    const g = gesture.current;
+    gesture.current = { kind: 'none' };
+    switch (g.kind) {
+      case 'draw':
+        if (g.id) onSelectionChange(new Set([g.id]));
+        board.checkpoint();
+        break;
+      case 'freehand':
+        board.simplifyStroke(g.id);
+        board.checkpoint();
+        break;
+      case 'move':
+      case 'erase':
+        board.checkpoint();
+        break;
+      case 'marquee':
+        setMarquee(null);
+        break;
+      default:
+        break;
+    }
+  };
+
+  const onDoubleClick = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (tool !== 'select' && tool !== 'text') return;
+    const hit = shapeAt(shapes, worldPoint(e), tolerance);
+    if (hit?.type === 'text') {
+      setTextEdit({ id: hit.id, x: hit.x, y: hit.y, value: hit.text });
+    }
+  };
+
+  const selected = shapes.filter((s) => selection.has(s.id));
+  const peerSelections = peers.flatMap((peer) =>
+    shapes.filter((s) => peer.selection.includes(s.id)).map((s) => ({ peer, shape: s })),
+  );
+  const cursorStyle =
+    tool === 'hand' || spaceHeld ? 'grab' : tool === 'select' ? 'default' : tool === 'text' ? 'text' : 'crosshair';
+  const editingId = textEdit?.id;
+
+  return (
+    <div
+      ref={rootRef}
+      className="canvas"
+      data-testid="canvas"
+      style={{ cursor: cursorStyle }}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={endGesture}
+      onPointerCancel={endGesture}
+      onPointerLeave={() => onCursorMove(null)}
+      onDoubleClick={onDoubleClick}
+    >
+      <svg className="canvas-svg" width="100%" height="100%">
+        <defs>
+          <pattern
+            id="grid"
+            width={24 * camera.zoom}
+            height={24 * camera.zoom}
+            patternUnits="userSpaceOnUse"
+            x={-camera.x * camera.zoom}
+            y={-camera.y * camera.zoom}
+          >
+            <circle cx={1} cy={1} r={1} fill="var(--grid)" />
+          </pattern>
+        </defs>
+        <rect width="100%" height="100%" fill="url(#grid)" />
+        <g transform={`scale(${camera.zoom}) translate(${-camera.x} ${-camera.y})`}>
+          {shapes.map((s) => (s.id === editingId ? null : <ShapeView key={s.id} shape={s} />))}
+          {peerSelections.map(({ peer, shape }) => (
+            <SelectionBox key={`${peer.clientId}-${shape.id}`} shape={shape} color={peer.user.color} zoom={camera.zoom} dashed />
+          ))}
+          {selected.map((s) => (
+            <SelectionBox key={s.id} shape={s} color="var(--accent)" zoom={camera.zoom} />
+          ))}
+          {marquee && (
+            <rect
+              {...(({ x, y, w, h }) => ({ x, y, width: w, height: h }))(normalizeRect(marquee.a, marquee.b))}
+              className="marquee"
+              strokeWidth={1 / camera.zoom}
+              data-testid="marquee"
+            />
+          )}
+        </g>
+      </svg>
+      <Cursors peers={peers} camera={camera} />
+      {textEdit && (
+        <TextEditor
+          edit={textEdit}
+          camera={camera}
+          fontSize={textEdit.id ? ((board.getShape(textEdit.id) as TextShape | null)?.fontSize ?? fontSize) : fontSize}
+          color={style.stroke}
+          onChange={(value) => setTextEdit({ ...textEdit, value })}
+          onCommit={commitText}
+          onCancel={() => setTextEdit(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+function SelectionBox({ shape, color, zoom, dashed = false }: { shape: Shape; color: string; zoom: number; dashed?: boolean }) {
+  const b = shapeBounds(shape);
+  const pad = SELECTION_PAD / zoom;
+  return (
+    <rect
+      x={b.minX - pad}
+      y={b.minY - pad}
+      width={b.maxX - b.minX + pad * 2}
+      height={b.maxY - b.minY + pad * 2}
+      fill="none"
+      stroke={color}
+      strokeWidth={1.5 / zoom}
+      strokeDasharray={dashed ? `${4 / zoom} ${3 / zoom}` : undefined}
+      pointerEvents="none"
+      data-testid={dashed ? 'peer-selection' : 'selection'}
+    />
+  );
+}
+
+interface TextEditorProps {
+  edit: TextEdit;
+  camera: Camera;
+  fontSize: number;
+  color: string;
+  onChange(value: string): void;
+  onCommit(): void;
+  onCancel(): void;
+}
+
+function TextEditor({ edit, camera, fontSize, color, onChange, onCommit, onCancel }: TextEditorProps) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, []);
+  const left = (edit.x - camera.x) * camera.zoom;
+  const top = (edit.y - camera.y) * camera.zoom;
+  return (
+    <textarea
+      className="text-editor"
+      aria-label="Text"
+      ref={ref}
+      value={edit.value}
+      style={{ left, top, fontSize: fontSize * camera.zoom, color }}
+      rows={Math.max(1, edit.value.split('\n').length)}
+      onPointerDown={(e) => e.stopPropagation()}
+      onChange={(e) => onChange(e.target.value)}
+      onBlur={onCommit}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === 'Escape') onCancel();
+        else if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          onCommit();
+        }
+      }}
+    />
+  );
+}
