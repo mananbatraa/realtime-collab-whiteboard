@@ -2,6 +2,29 @@
 
 Handoff notes between build runs. Newest first.
 
+## 2026-11-26, 4:40 PM run (run 2 of the Nov 26-27 slot)
+
+**Done**
+
+- Resize handles (`client/src/board/resize.ts`): corner handles scale rectangles, ellipses, pen strokes (points are rescaled, flips mirror) and text (via font size); endpoint handles for lines and arrows. Shift locks aspect / snaps lines to 45 degrees. Computed from the shape at drag start (no drift), one undo step, only geometry fields written so a peer's concurrent recolour survives. `Board.resizeShape` swaps freehand points and origin in one transaction. Resize cursors on hover.
+- Export (`client/src/board/exportSvg.ts`, `client/src/export/download.ts`, `ExportMenu`): PNG (2x, capped at 8192 px) or SVG of the board, or only the selection. SVG crops to painted bounds, escapes text and only allows plain colour values from peers.
+- Offline support: `y-indexeddb` persistence per room (`whiteboard:<room>`), on by default, `VITE_OFFLINE=false` turns it off. Connection status tooltip says whether offline edits are kept on this device.
+- README: features, architecture diagram, design decisions and test table updated.
+
+**Test status:** all passing locally.
+
+- server vitest: 58
+- client vitest: 133 (was 88)
+- Playwright e2e: 11 (was 8): resize sync, PNG+SVG downloads, offline edit + reload + reconnect (uses `context.routeWebSocket` to cut the socket; verified it fails with `VITE_OFFLINE=false`)
+- lint, prettier, `tsc --noEmit` (both workspaces): clean
+
+**Next steps (Nov 27 runs)**
+
+1. Read-only share link or room snapshots/history (Yjs snapshots, "restore version").
+2. Copy/paste between boards (clipboard JSON) and arrow keys to nudge the selection.
+3. Rotation handle, and resizing a multi-selection as a group.
+4. Final polish pass on the last run (Nov 27 10:40 PM), confirm CI green, report ALL TESTS PASSING / TESTS FAILING.
+
 ## 2026-11-26, first build (run 1 of the Nov 26-27 slot)
 
 The repo was empty; scaffolded and built the whole stack.
