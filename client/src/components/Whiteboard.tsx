@@ -226,6 +226,7 @@ export function Whiteboard({ connection, room, identity, onRename }: WhiteboardP
           peers={peers}
           status={status}
           synced={synced}
+          savesLocally={connection.local !== null}
           onRename={onRename}
           onCopyLink={copyLink}
           copied={copied}

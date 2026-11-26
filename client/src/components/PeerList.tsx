@@ -7,6 +7,8 @@ interface PeerListProps {
   peers: Peer[];
   status: ConnectionStatus;
   synced: boolean;
+  /** Whether edits are kept on this device (IndexedDB) while offline. */
+  savesLocally?: boolean;
   onRename(name: string): void;
   onCopyLink(): void;
   copied: boolean;
@@ -20,12 +22,27 @@ const initials = (name: string) =>
     .map((w) => w[0]!.toUpperCase())
     .join('');
 
-export function PeerList({ me, peers, status, synced, onRename, onCopyLink, copied }: PeerListProps) {
+export function PeerList({
+  me,
+  peers,
+  status,
+  synced,
+  savesLocally = false,
+  onRename,
+  onCopyLink,
+  copied,
+}: PeerListProps) {
   const label =
     status === 'connected' ? (synced ? 'Live' : 'Syncing…') : status === 'connecting' ? 'Connecting…' : 'Offline';
+  const hint =
+    status === 'connected'
+      ? undefined
+      : savesLocally
+        ? 'Your edits are saved on this device and sync when the connection is back'
+        : 'Edits made now are lost if you close this tab before reconnecting';
   return (
     <div className="peers">
-      <span className={`status status-${status}`} role="status" data-testid="connection-status">
+      <span className={`status status-${status}`} role="status" data-testid="connection-status" title={hint}>
         <span className="status-dot" aria-hidden />
         {label}
       </span>

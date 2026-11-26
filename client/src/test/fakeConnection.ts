@@ -33,6 +33,7 @@ export function fakeConnection(): Connection & {
     board,
     awareness,
     provider: provider as unknown as Connection['provider'],
+    local: null,
     emit(event, ...args) {
       handlers.get(event)?.forEach((h) => (h as (...a: unknown[]) => void)(...args));
     },

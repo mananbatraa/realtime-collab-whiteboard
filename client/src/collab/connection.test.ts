@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { isValidRoom, randomRoomName, resolveServerUrl, roomFromSearch } from './connection';
+import {
+  isValidRoom,
+  localDbName,
+  offlineEnabled,
+  randomRoomName,
+  resolveServerUrl,
+  roomFromSearch,
+} from './connection';
 
 describe('resolveServerUrl', () => {
   it('uses the same origin with ws or wss', () => {
@@ -33,5 +40,23 @@ describe('rooms', () => {
     expect(isValidRoom('a'.repeat(64))).toBe(true);
     expect(isValidRoom('a'.repeat(65))).toBe(false);
     expect(isValidRoom('-x')).toBe(false);
+  });
+});
+
+describe('offline persistence', () => {
+  it('is on by default when IndexedDB exists', () => {
+    expect(offlineEnabled(undefined, true)).toBe(true);
+    expect(offlineEnabled('true', true)).toBe(true);
+  });
+
+  it('can be switched off and needs IndexedDB', () => {
+    expect(offlineEnabled('false', true)).toBe(false);
+    expect(offlineEnabled('0', true)).toBe(false);
+    expect(offlineEnabled(undefined, false)).toBe(false);
+  });
+
+  it('keeps one local database per room', () => {
+    expect(localDbName('team-1')).toBe('whiteboard:team-1');
+    expect(localDbName('a')).not.toBe(localDbName('b'));
   });
 });

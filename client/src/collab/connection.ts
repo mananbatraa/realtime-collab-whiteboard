@@ -1,3 +1,4 @@
+import { IndexeddbPersistence } from 'y-indexeddb';
 import { WebsocketProvider } from 'y-websocket';
 import * as Y from 'yjs';
 import { Board } from '../board/board';
@@ -10,7 +11,24 @@ export interface Connection {
   doc: Y.Doc;
   board: Board;
   provider: WebsocketProvider;
+  /**
+   * Local copy of the board in IndexedDB, or null where IndexedDB is not
+   * available. It makes a revisited board render before the network answers
+   * and keeps edits made while offline until the server is reachable again.
+   */
+  local: IndexeddbPersistence | null;
   destroy(): void;
+}
+
+/** IndexedDB database name for a room's local copy. */
+export const localDbName = (room: string) => `whiteboard:${room}`;
+
+/** Offline persistence is on unless `VITE_OFFLINE=false`, and needs IndexedDB. */
+export function offlineEnabled(
+  env: string | undefined = import.meta.env.VITE_OFFLINE,
+  hasIndexedDb: boolean = typeof indexedDB !== 'undefined',
+): boolean {
+  return hasIndexedDb && env !== 'false' && env !== '0';
 }
 
 /**
@@ -47,6 +65,9 @@ export function roomFromSearch(search: string): string | null {
 export function connect(serverUrl: string, room: string, identity: UserIdentity): Connection {
   const doc = new Y.Doc();
   const board = new Board(doc);
+  // Attach local persistence first, so cached state is applied as soon as
+  // IndexedDB answers and is part of what the provider syncs to the server.
+  const local = offlineEnabled() ? new IndexeddbPersistence(localDbName(room), doc) : null;
   const provider = new WebsocketProvider(serverUrl, room, doc, { maxBackoffTime: 5000 });
   const initial: PresenceState = { user: identity, cursor: null, selection: [] };
   provider.awareness.setLocalState(initial);
@@ -59,10 +80,12 @@ export function connect(serverUrl: string, room: string, identity: UserIdentity)
     doc,
     board,
     provider,
+    local,
     destroy() {
       window.removeEventListener('pagehide', onUnload);
       board.destroy();
       provider.destroy();
+      void local?.destroy();
       doc.destroy();
     },
   };

@@ -50,4 +50,20 @@ describe('PeerList', () => {
     renderList({ copied: true });
     expect(screen.getByRole('button', { name: 'Link copied' })).toBeInTheDocument();
   });
+
+  it('explains what happens to edits while offline', () => {
+    renderList({ status: 'disconnected', savesLocally: true });
+    expect(screen.getByRole('status')).toHaveTextContent('Offline');
+    expect(screen.getByRole('status')).toHaveAttribute('title', expect.stringMatching(/saved on this device/));
+  });
+
+  it('warns when edits are not kept locally', () => {
+    renderList({ status: 'disconnected', savesLocally: false });
+    expect(screen.getByRole('status')).toHaveAttribute('title', expect.stringMatching(/lost/));
+  });
+
+  it('has no hint while live', () => {
+    renderList({ savesLocally: true });
+    expect(screen.getByRole('status')).not.toHaveAttribute('title');
+  });
 });
