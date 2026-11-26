@@ -21,7 +21,7 @@ const ANIMALS = ['Otter', 'Falcon', 'Panda', 'Lynx', 'Heron', 'Koala', 'Fox', 'O
 const STORAGE_KEY = 'whiteboard.identity';
 
 export function randomIdentity(random: () => number = Math.random): UserIdentity {
-  const pick = <T,>(list: readonly T[]) => list[Math.floor(random() * list.length)]!;
+  const pick = <T>(list: readonly T[]) => list[Math.floor(random() * list.length)]!;
   return { name: `${pick(ADJECTIVES)} ${pick(ANIMALS)}`, color: pick(PEER_COLORS) };
 }
 
@@ -47,10 +47,7 @@ export function loadIdentity(storage: Pick<Storage, 'getItem' | 'setItem'> | nul
   return fresh;
 }
 
-export function saveIdentity(
-  identity: UserIdentity,
-  storage: Pick<Storage, 'setItem'> | null = safeStorage(),
-): void {
+export function saveIdentity(identity: UserIdentity, storage: Pick<Storage, 'setItem'> | null = safeStorage()): void {
   try {
     storage?.setItem(STORAGE_KEY, JSON.stringify(identity));
   } catch {

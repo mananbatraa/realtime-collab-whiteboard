@@ -69,10 +69,7 @@ export class Room {
 
     this.awareness.on(
       'update',
-      (
-        { added, updated, removed }: { added: number[]; updated: number[]; removed: number[] },
-        origin: unknown,
-      ) => {
+      ({ added, updated, removed }: { added: number[]; updated: number[]; removed: number[] }, origin: unknown) => {
         const changed = added.concat(updated, removed);
         const socket = origin as RoomSocket | null;
         const ids = socket ? this.conns.get(socket) : undefined;
@@ -82,10 +79,7 @@ export class Room {
         }
         const encoder = encoding.createEncoder();
         encoding.writeVarUint(encoder, MessageType.Awareness);
-        encoding.writeVarUint8Array(
-          encoder,
-          awarenessProtocol.encodeAwarenessUpdate(this.awareness, changed),
-        );
+        encoding.writeVarUint8Array(encoder, awarenessProtocol.encodeAwarenessUpdate(this.awareness, changed));
         this.broadcast(encoding.toUint8Array(encoder));
       },
     );
@@ -115,10 +109,7 @@ export class Room {
     if (states.size > 0) {
       const enc = encoding.createEncoder();
       encoding.writeVarUint(enc, MessageType.Awareness);
-      encoding.writeVarUint8Array(
-        enc,
-        awarenessProtocol.encodeAwarenessUpdate(this.awareness, [...states.keys()]),
-      );
+      encoding.writeVarUint8Array(enc, awarenessProtocol.encodeAwarenessUpdate(this.awareness, [...states.keys()]));
       this.send(socket, encoding.toUint8Array(enc));
     }
   }
@@ -142,20 +133,14 @@ export class Room {
           break;
         }
         case MessageType.Awareness: {
-          awarenessProtocol.applyAwarenessUpdate(
-            this.awareness,
-            decoding.readVarUint8Array(decoder),
-            socket,
-          );
+          awarenessProtocol.applyAwarenessUpdate(this.awareness, decoding.readVarUint8Array(decoder), socket);
           break;
         }
         case MessageType.QueryAwareness: {
           encoding.writeVarUint(encoder, MessageType.Awareness);
           encoding.writeVarUint8Array(
             encoder,
-            awarenessProtocol.encodeAwarenessUpdate(this.awareness, [
-              ...this.awareness.getStates().keys(),
-            ]),
+            awarenessProtocol.encodeAwarenessUpdate(this.awareness, [...this.awareness.getStates().keys()]),
           );
           this.send(socket, encoding.toUint8Array(encoder));
           break;
@@ -209,10 +194,7 @@ export class Room {
     // Debounce bursts of edits, but never wait longer than persistMaxWaitMs
     // in total, so a room with continuous drawing still gets snapshots.
     const waited = now - this.firstPendingChangeAt;
-    const delay = Math.max(
-      0,
-      Math.min(this.opts.persistDebounceMs, this.opts.persistMaxWaitMs - waited),
-    );
+    const delay = Math.max(0, Math.min(this.opts.persistDebounceMs, this.opts.persistMaxWaitMs - waited));
     this.persistTimer = setTimeout(() => {
       void this.flush();
     }, delay);

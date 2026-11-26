@@ -47,9 +47,7 @@ describe('FilePersistence', () => {
 
   it('overwrites atomically and leaves no temp files', async () => {
     const store = new FilePersistence(dir);
-    await Promise.all(
-      Array.from({ length: 20 }, (_, i) => store.save('r', new Uint8Array([i]))),
-    );
+    await Promise.all(Array.from({ length: 20 }, (_, i) => store.save('r', new Uint8Array([i]))));
     const files = await readdir(dir);
     expect(files).toEqual(['r.ybin']);
     const data = await store.load('r');

@@ -97,7 +97,10 @@ export function hitTest(shape: Shape, p: Point, tolerance = 4): boolean {
   switch (shape.type) {
     case 'rect': {
       const inside =
-        p.x >= shape.x - tol && p.x <= shape.x + shape.w + tol && p.y >= shape.y - tol && p.y <= shape.y + shape.h + tol;
+        p.x >= shape.x - tol &&
+        p.x <= shape.x + shape.w + tol &&
+        p.y >= shape.y - tol &&
+        p.y <= shape.y + shape.h + tol;
       if (!inside) return false;
       if (filled) return true;
       const innerX = p.x > shape.x + tol && p.x < shape.x + shape.w - tol;

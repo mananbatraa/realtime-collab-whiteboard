@@ -5,12 +5,7 @@ import { WebSocketServer, type WebSocket, type RawData } from 'ws';
 import type { ServerConfig } from './config.js';
 import { createLogger, type Logger } from './logger.js';
 import { Metrics } from './metrics.js';
-import {
-  FilePersistence,
-  MemoryPersistence,
-  isValidRoomName,
-  type Persistence,
-} from './persistence.js';
+import { FilePersistence, MemoryPersistence, isValidRoomName, type Persistence } from './persistence.js';
 import { RoomManager } from './rooms.js';
 import type { Room } from './room.js';
 import { createStaticHandler } from './static.js';
@@ -47,20 +42,14 @@ function rejectUpgrade(socket: Duplex, status: number, reason: string): void {
   socket.destroy();
 }
 
-export function createWhiteboardServer(
-  config: ServerConfig,
-  deps: ServerDeps = {},
-): WhiteboardServer {
+export function createWhiteboardServer(config: ServerConfig, deps: ServerDeps = {}): WhiteboardServer {
   const logger = deps.logger ?? createLogger(config.logLevel);
   const persistence =
-    deps.persistence ??
-    (config.persistence === 'file'
-      ? new FilePersistence(config.dataDir)
-      : new MemoryPersistence());
+    deps.persistence ?? (config.persistence === 'file' ? new FilePersistence(config.dataDir) : new MemoryPersistence());
 
-  let rooms: RoomManager;
-  const metrics = new Metrics(() => ({ rooms: rooms.size, connections: rooms.connectionCount }));
-  rooms = new RoomManager({
+  // The gauges callback only runs at scrape time, after `rooms` exists.
+  const metrics: Metrics = new Metrics(() => ({ rooms: rooms.size, connections: rooms.connectionCount }));
+  const rooms: RoomManager = new RoomManager({
     persistence,
     logger,
     metrics,

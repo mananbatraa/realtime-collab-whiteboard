@@ -93,7 +93,9 @@ export function Whiteboard({ connection, room, identity, onRename }: WhiteboardP
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const pad = 80;
-    const zoom = clampZoom(Math.min((vw - pad * 2) / Math.max(1, b.maxX - b.minX), (vh - pad * 2) / Math.max(1, b.maxY - b.minY), 2));
+    const zoom = clampZoom(
+      Math.min((vw - pad * 2) / Math.max(1, b.maxX - b.minX), (vh - pad * 2) / Math.max(1, b.maxY - b.minY), 2),
+    );
     setCamera({
       zoom,
       x: (b.minX + b.maxX) / 2 - vw / 2 / zoom,
@@ -217,7 +219,13 @@ export function Whiteboard({ connection, room, identity, onRename }: WhiteboardP
         <button type="button" className="tool-button" aria-label="Zoom out" onClick={() => zoomBy(1 / 1.2)}>
           −
         </button>
-        <button type="button" className="text-button" aria-label="Zoom to fit" title="Zoom to fit (Shift+1)" onClick={zoomToFit}>
+        <button
+          type="button"
+          className="text-button"
+          aria-label="Zoom to fit"
+          title="Zoom to fit (Shift+1)"
+          onClick={zoomToFit}
+        >
           {Math.round(camera.zoom * 100)}%
         </button>
         <button type="button" className="tool-button" aria-label="Zoom in" onClick={() => zoomBy(1.2)}>

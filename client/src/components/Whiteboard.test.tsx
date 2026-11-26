@@ -1,0 +1,316 @@
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
+import type { BoxShape, FreehandShape, LineShape, TextShape } from '../board/types';
+import { fakeConnection } from '../test/fakeConnection';
+import { Whiteboard } from './Whiteboard';
+
+function setup() {
+  const conn = fakeConnection();
+  const utils = render(
+    <Whiteboard
+      connection={conn}
+      room="test-room"
+      identity={{ name: 'Me Myself', color: '#000' }}
+      onRename={() => {}}
+    />,
+  );
+  const canvas = screen.getByTestId('canvas');
+  const drag = (from: [number, number], to: [number, number], opts: { shiftKey?: boolean } = {}) => {
+    fireEvent.pointerDown(canvas, { button: 0, clientX: from[0], clientY: from[1], pointerId: 1, ...opts });
+    fireEvent.pointerMove(canvas, {
+      clientX: (from[0] + to[0]) / 2,
+      clientY: (from[1] + to[1]) / 2,
+      pointerId: 1,
+      ...opts,
+    });
+    fireEvent.pointerMove(canvas, { clientX: to[0], clientY: to[1], pointerId: 1, ...opts });
+    fireEvent.pointerUp(canvas, { clientX: to[0], clientY: to[1], pointerId: 1 });
+  };
+  const key = (k: string, opts: Partial<KeyboardEventInit> = {}) => fireEvent.keyDown(window, { key: k, ...opts });
+  /** Adds a shape as if it arrived from the document, flushing React updates. */
+  const add = (...args: Parameters<typeof conn.board.addShape>) => {
+    let id = '';
+    act(() => {
+      id = conn.board.addShape(...args);
+    });
+    return id;
+  };
+  return { conn, board: conn.board, canvas, drag, key, add, ...utils };
+}
+
+describe('Whiteboard drawing', () => {
+  it('draws a rectangle with the rectangle tool', () => {
+    const { board, drag } = setup();
+    fireEvent.click(screen.getByRole('button', { name: /Rectangle/ }));
+    drag([10, 20], [110, 70]);
+    expect(board.getShapes()).toHaveLength(1);
+    expect(board.getShapes()[0]).toMatchObject({
+      type: 'rect',
+      x: 10,
+      y: 20,
+      w: 100,
+      h: 50,
+    } satisfies Partial<BoxShape>);
+    expect(screen.getByTestId('shape-count')).toHaveTextContent('1 shape');
+    // The new shape is selected.
+    expect(screen.getAllByTestId('selection')).toHaveLength(1);
+  });
+
+  it('treats a tiny drag as a click and creates nothing', () => {
+    const { board, canvas, key } = setup();
+    key('r');
+    fireEvent.pointerDown(canvas, { button: 0, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(canvas, { clientX: 11, clientY: 11 });
+    fireEvent.pointerUp(canvas, {});
+    expect(board.getShapes()).toHaveLength(0);
+  });
+
+  it('draws lines, arrows and ellipses selected by keyboard shortcut', () => {
+    const { board, drag, key } = setup();
+    key('l');
+    drag([0, 0], [50, 50]);
+    key('a');
+    drag([0, 100], [80, 100]);
+    key('o');
+    drag([200, 200], [260, 240]);
+    expect(board.getShapes().map((s) => s.type)).toEqual(['line', 'arrow', 'ellipse']);
+    expect(board.getShapes()[0]).toMatchObject({ x1: 0, y1: 0, x2: 50, y2: 50 } satisfies Partial<LineShape>);
+  });
+
+  it('draws a freehand stroke and simplifies it on release', () => {
+    const { board, canvas, key } = setup();
+    key('p');
+    fireEvent.pointerDown(canvas, { button: 0, clientX: 0, clientY: 0 });
+    for (let x = 1; x <= 20; x++) fireEvent.pointerMove(canvas, { clientX: x, clientY: 0 });
+    fireEvent.pointerUp(canvas, {});
+    const stroke = board.getShapes()[0] as FreehandShape;
+    expect(stroke.type).toBe('freehand');
+    expect(stroke.points).toEqual([0, 0, 20, 0]); // collinear points dropped
+  });
+
+  it('applies the chosen style to new shapes', () => {
+    const { board, drag, key } = setup();
+    fireEvent.click(screen.getByRole('button', { name: 'Stroke #e03131' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Fill #a5d8ff' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Stroke width 8' }));
+    key('r');
+    drag([0, 0], [40, 40]);
+    expect(board.getShapes()[0]).toMatchObject({ stroke: '#e03131', fill: '#a5d8ff', strokeWidth: 8 });
+  });
+
+  it('adds a text shape with the text tool', () => {
+    const { board, canvas, key } = setup();
+    key('t');
+    fireEvent.pointerDown(canvas, { button: 0, clientX: 30, clientY: 40 });
+    const editor = screen.getByRole('textbox', { name: 'Text' });
+    fireEvent.change(editor, { target: { value: 'Sprint goals' } });
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    expect(board.getShapes()[0]).toMatchObject({
+      type: 'text',
+      x: 30,
+      y: 40,
+      text: 'Sprint goals',
+    } satisfies Partial<TextShape>);
+    expect(screen.queryByRole('textbox', { name: 'Text' })).toBeNull();
+  });
+
+  it('discards an empty text and cancels with Escape', () => {
+    const { board, canvas, key } = setup();
+    key('t');
+    fireEvent.pointerDown(canvas, { button: 0, clientX: 30, clientY: 40 });
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Text' }), { key: 'Enter' });
+    fireEvent.pointerDown(canvas, { button: 0, clientX: 30, clientY: 40 });
+    const editor = screen.getByRole('textbox', { name: 'Text' });
+    fireEvent.change(editor, { target: { value: 'nope' } });
+    fireEvent.keyDown(editor, { key: 'Escape' });
+    expect(board.getShapes()).toHaveLength(0);
+  });
+
+  it('edits existing text on double-click and deletes it when emptied', () => {
+    const { board, canvas, add } = setup();
+    const id = add({
+      type: 'text',
+      x: 0,
+      y: 0,
+      text: 'old',
+      fontSize: 20,
+      stroke: '#000',
+      fill: 'transparent',
+      strokeWidth: 2,
+    });
+    fireEvent.doubleClick(canvas, { clientX: 5, clientY: 5 });
+    const editor = screen.getByRole('textbox', { name: 'Text' });
+    expect(editor).toHaveValue('old');
+    fireEvent.change(editor, { target: { value: 'new' } });
+    fireEvent.blur(editor);
+    expect((board.getShape(id) as TextShape).text).toBe('new');
+
+    fireEvent.doubleClick(canvas, { clientX: 5, clientY: 5 });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Text' }), { target: { value: '' } });
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Text' }), { key: 'Enter' });
+    expect(board.getShape(id)).toBeNull();
+  });
+});
+
+describe('Whiteboard selection and editing', () => {
+  const filled = { stroke: '#000', fill: '#ccc', strokeWidth: 2 };
+
+  it('selects with a click and moves the selection by dragging', () => {
+    const { board, drag, add } = setup();
+    const id = add({ type: 'rect', x: 0, y: 0, w: 50, h: 50, ...filled });
+    drag([10, 10], [40, 30]);
+    expect(board.getShape(id)).toMatchObject({ x: 30, y: 20 });
+    // The whole drag is one undo step.
+    act(() => board.undo());
+    expect(board.getShape(id)).toMatchObject({ x: 0, y: 0 });
+  });
+
+  it('selects with a marquee and deletes with the Delete key', () => {
+    const { board, drag, key, add } = setup();
+    add({ type: 'rect', x: 0, y: 0, w: 20, h: 20, ...filled });
+    add({ type: 'rect', x: 30, y: 0, w: 20, h: 20, ...filled });
+    const outside = add({ type: 'rect', x: 500, y: 500, w: 20, h: 20, ...filled });
+    drag([-20, -20], [60, 30]);
+    expect(screen.getAllByTestId('selection')).toHaveLength(2);
+    expect(screen.getByText('2 selected')).toBeInTheDocument();
+    key('Delete');
+    expect(board.getShapes().map((s) => s.id)).toEqual([outside]);
+  });
+
+  it('shift-click toggles shapes in and out of the selection', () => {
+    const { canvas, add } = setup();
+    add({ type: 'rect', x: 0, y: 0, w: 20, h: 20, ...filled });
+    add({ type: 'rect', x: 100, y: 0, w: 20, h: 20, ...filled });
+    const click = (x: number, shiftKey = false) => {
+      fireEvent.pointerDown(canvas, { button: 0, clientX: x, clientY: 10, shiftKey });
+      fireEvent.pointerUp(canvas, {});
+    };
+    click(10);
+    click(110, true);
+    expect(screen.getAllByTestId('selection')).toHaveLength(2);
+    click(10, true);
+    expect(screen.getAllByTestId('selection')).toHaveLength(1);
+    click(300); // empty space clears
+    expect(screen.queryAllByTestId('selection')).toHaveLength(0);
+  });
+
+  it('restyles, duplicates and reorders the selection', () => {
+    const { board, key, canvas, add } = setup();
+    const a = add({ type: 'rect', x: 0, y: 0, w: 20, h: 20, ...filled });
+    const b = add({ type: 'rect', x: 15, y: 15, w: 20, h: 20, ...filled });
+    fireEvent.pointerDown(canvas, { button: 0, clientX: 2, clientY: 2 });
+    fireEvent.pointerUp(canvas, {});
+    fireEvent.click(screen.getByRole('button', { name: 'Stroke #2f9e44' }));
+    expect(board.getShape(a)).toMatchObject({ stroke: '#2f9e44' });
+    expect(board.getShape(b)).toMatchObject({ stroke: '#000' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Front' }));
+    expect(board.getShapes().at(-1)!.id).toBe(a);
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(board.getShapes()[0]!.id).toBe(a);
+
+    key('d', { ctrlKey: true });
+    expect(board.getShapes()).toHaveLength(3);
+    key('a', { ctrlKey: true });
+    expect(screen.getByText('3 selected')).toBeInTheDocument();
+    key('Escape');
+    expect(screen.queryByText(/selected/)).toBeNull();
+  });
+
+  it('erases shapes under the eraser', () => {
+    const { board, drag, key, add } = setup();
+    add({ type: 'rect', x: 0, y: 0, w: 20, h: 20, ...filled });
+    add({ type: 'rect', x: 100, y: 0, w: 20, h: 20, ...filled });
+    key('e');
+    drag([10, 10], [110, 10]);
+    expect(board.getShapes()).toHaveLength(0);
+    act(() => board.undo()); // one stroke of the eraser = one undo step
+    expect(board.getShapes()).toHaveLength(2);
+  });
+});
+
+describe('Whiteboard undo, view and presence', () => {
+  it('undoes and redoes with buttons and shortcuts', () => {
+    const { board, drag, key } = setup();
+    key('r');
+    drag([0, 0], [30, 30]);
+    const undo = screen.getByRole('button', { name: 'Undo' });
+    const redo = screen.getByRole('button', { name: 'Redo' });
+    expect(undo).toBeEnabled();
+    expect(redo).toBeDisabled();
+    fireEvent.click(undo);
+    expect(board.getShapes()).toHaveLength(0);
+    expect(redo).toBeEnabled();
+    key('z', { ctrlKey: true, shiftKey: true });
+    expect(board.getShapes()).toHaveLength(1);
+    key('z', { metaKey: true });
+    expect(board.getShapes()).toHaveLength(0);
+    key('y', { ctrlKey: true });
+    expect(board.getShapes()).toHaveLength(1);
+  });
+
+  it('ignores tool shortcuts while typing in an input', () => {
+    setup();
+    const input = screen.getByRole('textbox', { name: 'Your name' });
+    fireEvent.keyDown(input, { key: 'r' });
+    expect(screen.getByRole('button', { name: /Select/ })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('pans with the hand tool and zooms with the controls', () => {
+    const { board, drag, key, add } = setup();
+    const id = add({ type: 'rect', x: 0, y: 0, w: 20, h: 20, stroke: '#000', fill: '#ccc', strokeWidth: 2 });
+    key('h');
+    drag([100, 100], [150, 120]);
+    expect(board.getShape(id)).toMatchObject({ x: 0, y: 0 }); // panning never edits shapes
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }));
+    expect(screen.getByRole('button', { name: 'Zoom to fit' })).toHaveTextContent('120%');
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom out' }));
+    expect(screen.getByRole('button', { name: 'Zoom to fit' })).toHaveTextContent('100%');
+  });
+
+  it('publishes cursor and selection through awareness', () => {
+    const { conn, canvas, add } = setup();
+    add({ type: 'rect', x: 0, y: 0, w: 20, h: 20, stroke: '#000', fill: '#ccc', strokeWidth: 2 }, 'shape-1');
+    fireEvent.pointerMove(canvas, { clientX: 42, clientY: 24 });
+    expect(conn.awareness.getLocalState()?.cursor).toEqual({ x: 42, y: 24 });
+    fireEvent.pointerDown(canvas, { button: 0, clientX: 5, clientY: 5 });
+    fireEvent.pointerUp(canvas, {});
+    expect(conn.awareness.getLocalState()?.selection).toEqual(['shape-1']);
+    expect(conn.awareness.getLocalState()?.user).toEqual({ name: 'Me Myself', color: '#000' });
+  });
+
+  it('shows remote cursors, avatars and selections', () => {
+    const { conn, add } = setup();
+    add({ type: 'rect', x: 0, y: 0, w: 20, h: 20, stroke: '#000', fill: '#ccc', strokeWidth: 2 }, 'shared');
+    act(() => {
+      conn.awareness.getStates().set(999, {
+        user: { name: 'Grace Hopper', color: '#e03131' },
+        cursor: { x: 10, y: 10 },
+        selection: ['shared'],
+      });
+      conn.awareness.emit('change', [{ added: [999], updated: [], removed: [] }, 'remote']);
+    });
+    expect(screen.getByTestId('peer-cursor')).toHaveTextContent('Grace Hopper');
+    expect(screen.getByTestId('peer-avatar')).toHaveTextContent('GH');
+    expect(screen.getAllByTestId('peer-selection')).toHaveLength(1);
+  });
+
+  it('drops selected shapes that a peer deletes', () => {
+    const { board, canvas, add } = setup();
+    const id = add({ type: 'rect', x: 0, y: 0, w: 20, h: 20, stroke: '#000', fill: '#ccc', strokeWidth: 2 });
+    fireEvent.pointerDown(canvas, { button: 0, clientX: 5, clientY: 5 });
+    fireEvent.pointerUp(canvas, {});
+    expect(screen.getByText('1 selected')).toBeInTheDocument();
+    act(() => board.doc.transact(() => board.shapes.delete(id), 'remote-peer'));
+    expect(screen.queryByText(/selected/)).toBeNull();
+  });
+
+  it('shows the connection status', () => {
+    const { conn } = setup();
+    expect(screen.getByTestId('connection-status')).toHaveTextContent('Live');
+    act(() => conn.emit('status', { status: 'disconnected' }));
+    expect(screen.getByTestId('connection-status')).toHaveTextContent('Offline');
+    act(() => conn.emit('status', { status: 'connecting' }));
+    expect(screen.getByTestId('connection-status')).toHaveTextContent('Connecting');
+  });
+});

@@ -18,13 +18,7 @@ export const ShapeView = memo(function ShapeView({ shape }: { shape: Shape }) {
       return <rect x={shape.x} y={shape.y} width={shape.w} height={shape.h} rx={4} {...common} />;
     case 'ellipse':
       return (
-        <ellipse
-          cx={shape.x + shape.w / 2}
-          cy={shape.y + shape.h / 2}
-          rx={shape.w / 2}
-          ry={shape.h / 2}
-          {...common}
-        />
+        <ellipse cx={shape.x + shape.w / 2} cy={shape.y + shape.h / 2} rx={shape.w / 2} ry={shape.h / 2} {...common} />
       );
     case 'line':
       return <line x1={shape.x1} y1={shape.y1} x2={shape.x2} y2={shape.y2} {...common} />;
@@ -39,12 +33,7 @@ export const ShapeView = memo(function ShapeView({ shape }: { shape: Shape }) {
     }
     case 'freehand':
       return (
-        <path
-          d={freehandPath(shape.points)}
-          transform={`translate(${shape.x} ${shape.y})`}
-          {...common}
-          fill="none"
-        />
+        <path d={freehandPath(shape.points)} transform={`translate(${shape.x} ${shape.y})`} {...common} fill="none" />
       );
     case 'text':
       return (

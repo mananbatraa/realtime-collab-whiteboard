@@ -10,9 +10,7 @@ export class Metrics {
   persistWritesTotal = 0;
   persistErrorsTotal = 0;
 
-  constructor(
-    private readonly gauges: () => { rooms: number; connections: number },
-  ) {}
+  constructor(private readonly gauges: () => { rooms: number; connections: number }) {}
 
   render(): string {
     const { rooms, connections } = this.gauges();

@@ -69,10 +69,18 @@ export function StylePanel({
       {selectionCount > 0 && (
         <fieldset>
           <legend>{selectionCount} selected</legend>
-          <button type="button" className="text-button" onClick={onBringToFront}>Front</button>
-          <button type="button" className="text-button" onClick={onSendToBack}>Back</button>
-          <button type="button" className="text-button" onClick={onDuplicate}>Duplicate</button>
-          <button type="button" className="text-button danger" onClick={onDelete}>Delete</button>
+          <button type="button" className="text-button" onClick={onBringToFront}>
+            Front
+          </button>
+          <button type="button" className="text-button" onClick={onSendToBack}>
+            Back
+          </button>
+          <button type="button" className="text-button" onClick={onDuplicate}>
+            Duplicate
+          </button>
+          <button type="button" className="text-button danger" onClick={onDelete}>
+            Delete
+          </button>
         </fieldset>
       )}
     </div>

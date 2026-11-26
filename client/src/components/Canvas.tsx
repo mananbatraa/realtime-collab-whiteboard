@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import type { Board } from '../board/board';
 import { panBy, screenToWorld, zoomAt, type Camera } from '../board/camera';
 import { isDragTool, MIN_DRAG_PX, shapeFromDrag, type DragTool } from '../board/draft';
@@ -125,7 +131,15 @@ export function Canvas({
       if (value) board.updateShape(edit.id, { text: value });
       else board.deleteShapes([edit.id]);
     } else if (value) {
-      const id = board.addShape({ type: 'text', x: edit.x, y: edit.y, text: value, fontSize, ...style, fill: 'transparent' });
+      const id = board.addShape({
+        type: 'text',
+        x: edit.x,
+        y: edit.y,
+        text: value,
+        fontSize,
+        ...style,
+        fill: 'transparent',
+      });
       onSelectionChange(new Set([id]));
     }
     board.checkpoint();
@@ -175,7 +189,7 @@ export function Canvas({
         return;
       }
       case 'select': {
-        const hit = shapeAt(shapes, p, tolerance);
+        const hit = shapeAt(board.getShapes(), p, tolerance);
         if (hit) {
           let next = selection;
           if (e.shiftKey) {
@@ -241,7 +255,7 @@ export function Canvas({
       }
       case 'marquee': {
         setMarquee({ a: g.start, b: p });
-        const inside = shapesInMarquee(shapes, g.start, p).map((s) => s.id);
+        const inside = shapesInMarquee(board.getShapes(), g.start, p).map((s) => s.id);
         onSelectionChange(new Set([...g.base, ...inside]));
         return;
       }
@@ -279,7 +293,7 @@ export function Canvas({
 
   const onDoubleClick = (e: ReactMouseEvent<HTMLDivElement>) => {
     if (tool !== 'select' && tool !== 'text') return;
-    const hit = shapeAt(shapes, worldPoint(e), tolerance);
+    const hit = shapeAt(board.getShapes(), worldPoint(e), tolerance);
     if (hit?.type === 'text') {
       setTextEdit({ id: hit.id, x: hit.x, y: hit.y, value: hit.text });
     }
@@ -323,7 +337,13 @@ export function Canvas({
         <g transform={`scale(${camera.zoom}) translate(${-camera.x} ${-camera.y})`}>
           {shapes.map((s) => (s.id === editingId ? null : <ShapeView key={s.id} shape={s} />))}
           {peerSelections.map(({ peer, shape }) => (
-            <SelectionBox key={`${peer.clientId}-${shape.id}`} shape={shape} color={peer.user.color} zoom={camera.zoom} dashed />
+            <SelectionBox
+              key={`${peer.clientId}-${shape.id}`}
+              shape={shape}
+              color={peer.user.color}
+              zoom={camera.zoom}
+              dashed
+            />
           ))}
           {selected.map((s) => (
             <SelectionBox key={s.id} shape={s} color="var(--accent)" zoom={camera.zoom} />
@@ -354,7 +374,17 @@ export function Canvas({
   );
 }
 
-function SelectionBox({ shape, color, zoom, dashed = false }: { shape: Shape; color: string; zoom: number; dashed?: boolean }) {
+function SelectionBox({
+  shape,
+  color,
+  zoom,
+  dashed = false,
+}: {
+  shape: Shape;
+  color: string;
+  zoom: number;
+  dashed?: boolean;
+}) {
   const b = shapeBounds(shape);
   const pad = SELECTION_PAD / zoom;
   return (

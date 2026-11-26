@@ -42,12 +42,7 @@ function int(env: NodeJS.ProcessEnv, key: string, fallback: number, min = 0): nu
   return value;
 }
 
-function oneOf<T extends string>(
-  env: NodeJS.ProcessEnv,
-  key: string,
-  allowed: readonly T[],
-  fallback: T,
-): T {
+function oneOf<T extends string>(env: NodeJS.ProcessEnv, key: string, allowed: readonly T[], fallback: T): T {
   const raw = env[key]?.trim();
   if (!raw) return fallback;
   if (!(allowed as readonly string[]).includes(raw)) {
@@ -74,11 +69,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     maxConnectionsPerRoom: int(env, 'MAX_CONNECTIONS_PER_ROOM', 50, 1),
     heartbeatMs: int(env, 'HEARTBEAT_MS', 30_000, 100),
     staticDir: env.STATIC_DIR?.trim() || null,
-    logLevel: oneOf(
-      env,
-      'LOG_LEVEL',
-      ['debug', 'info', 'warn', 'error', 'silent'] as const,
-      'info',
-    ),
+    logLevel: oneOf(env, 'LOG_LEVEL', ['debug', 'info', 'warn', 'error', 'silent'] as const, 'info'),
   };
 }

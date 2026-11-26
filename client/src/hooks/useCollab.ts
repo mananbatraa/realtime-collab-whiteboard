@@ -30,9 +30,7 @@ export function useConnectionStatus(provider: WebsocketProvider): {
   status: ConnectionStatus;
   synced: boolean;
 } {
-  const [status, setStatus] = useState<ConnectionStatus>(
-    provider.wsconnected ? 'connected' : 'connecting',
-  );
+  const [status, setStatus] = useState<ConnectionStatus>(provider.wsconnected ? 'connected' : 'connecting');
   const [synced, setSynced] = useState(provider.synced);
   useEffect(() => {
     const onStatus = ({ status: s }: { status: ConnectionStatus }) => setStatus(s);

@@ -91,9 +91,7 @@ describe('Room persistence scheduling', () => {
   it('retries after a failed write and counts the error', async () => {
     const persistence = new MemoryPersistence();
     const metrics = new Metrics(() => ({ rooms: 0, connections: 0 }));
-    const save = vi
-      .spyOn(persistence, 'save')
-      .mockRejectedValueOnce(new Error('disk full'));
+    const save = vi.spyOn(persistence, 'save').mockRejectedValueOnce(new Error('disk full'));
     const room = new Room('r', baseOpts(persistence, metrics));
     const sock = new FakeSocket();
     room.addConnection(sock);

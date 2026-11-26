@@ -21,7 +21,8 @@ const initials = (name: string) =>
     .join('');
 
 export function PeerList({ me, peers, status, synced, onRename, onCopyLink, copied }: PeerListProps) {
-  const label = status === 'connected' ? (synced ? 'Live' : 'Syncing…') : status === 'connecting' ? 'Connecting…' : 'Offline';
+  const label =
+    status === 'connected' ? (synced ? 'Live' : 'Syncing…') : status === 'connecting' ? 'Connecting…' : 'Offline';
   return (
     <div className="peers">
       <span className={`status status-${status}`} role="status" data-testid="connection-status">
@@ -33,7 +34,13 @@ export function PeerList({ me, peers, status, synced, onRename, onCopyLink, copi
           {initials(me.name)}
         </li>
         {peers.map((p) => (
-          <li key={p.clientId} className="avatar" style={{ background: p.user.color }} title={p.user.name} data-testid="peer-avatar">
+          <li
+            key={p.clientId}
+            className="avatar"
+            style={{ background: p.user.color }}
+            title={p.user.name}
+            data-testid="peer-avatar"
+          >
             {initials(p.user.name)}
           </li>
         ))}

@@ -42,10 +42,24 @@ export function Toolbar({ tool, onToolChange, canUndo, canRedo, onUndo, onRedo }
         </button>
       ))}
       <span className="toolbar-divider" />
-      <button type="button" className="tool-button" onClick={onUndo} disabled={!canUndo} aria-label="Undo" title="Undo (Ctrl+Z)">
+      <button
+        type="button"
+        className="tool-button"
+        onClick={onUndo}
+        disabled={!canUndo}
+        aria-label="Undo"
+        title="Undo (Ctrl+Z)"
+      >
         ↶
       </button>
-      <button type="button" className="tool-button" onClick={onRedo} disabled={!canRedo} aria-label="Redo" title="Redo (Ctrl+Shift+Z)">
+      <button
+        type="button"
+        className="tool-button"
+        onClick={onRedo}
+        disabled={!canRedo}
+        aria-label="Redo"
+        title="Redo (Ctrl+Shift+Z)"
+      >
         ↷
       </button>
     </div>
