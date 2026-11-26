@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Lint, type-check, unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run format:check
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  e2e:
+    name: Playwright end-to-end
+    runs-on: ubuntu-latest
+    needs: check
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: playwright-report
+          retention-days: 7
+
+  docker:
+    name: Docker image smoke test
+    runs-on: ubuntu-latest
+    needs: check
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t whiteboard .
+      - name: Run container and probe it
+        run: |
+          docker run -d --name wb -p 1234:1234 whiteboard
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:1234/healthz && break
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:1234/healthz | grep '"status":"ok"'
+          curl -fsS http://127.0.0.1:1234/ | grep '<div id="root">'
+          curl -fsS http://127.0.0.1:1234/metrics | grep whiteboard_rooms_active
+          # WebSocket upgrade on a valid room must succeed (101).
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 \
+            -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+            -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+            http://127.0.0.1:1234/ws/ci-room || true)
+          test "$code" = "101"
+      - if: failure()
+        run: docker logs wb

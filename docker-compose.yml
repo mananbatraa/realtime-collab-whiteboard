@@ -1,0 +1,19 @@
+services:
+  whiteboard:
+    build: .
+    image: realtime-collab-whiteboard
+    ports:
+      - '${PORT:-1234}:1234'
+    environment:
+      PERSISTENCE: file
+      DATA_DIR: /data
+      # Comma-separated list; leave empty to accept any origin (fine for local use).
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
+      MAX_CONNECTIONS_PER_ROOM: ${MAX_CONNECTIONS_PER_ROOM:-50}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    volumes:
+      - whiteboard-data:/data
+    restart: unless-stopped
+
+volumes:
+  whiteboard-data:
