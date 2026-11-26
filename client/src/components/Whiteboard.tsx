@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Camera } from '../board/camera';
 import { clampZoom, zoomAt } from '../board/camera';
+import { exportFileName, exportSvg } from '../board/exportSvg';
 import { shapeBounds, unionBounds } from '../board/geometry';
 import type { Point, ShapeStyle, Tool } from '../board/types';
 import type { Connection } from '../collab/connection';
@@ -8,7 +9,9 @@ import { distinctColor, type UserIdentity } from '../collab/identity';
 import { throttle } from '../collab/presence';
 import { useShapes, useUndoState } from '../hooks/useBoard';
 import { useConnectionStatus, usePeers } from '../hooks/useCollab';
+import { downloadBlob, svgToPng } from '../export/download';
 import { Canvas } from './Canvas';
+import { ExportMenu, type ExportFormat } from './ExportMenu';
 import { PeerList } from './PeerList';
 import { StylePanel } from './StylePanel';
 import { TOOLS, Toolbar } from './Toolbar';
@@ -93,6 +96,21 @@ export function Whiteboard({ connection, room, identity, onRename }: WhiteboardP
     setSelection(new Set(board.duplicate(liveSelection)));
     board.checkpoint();
   }, [board, liveSelection]);
+
+  /** Exports the selection if there is one, otherwise the whole board. */
+  const exportBoard = useCallback(
+    async (format: ExportFormat) => {
+      const subset = liveSelection.size > 0 ? shapes.filter((s) => liveSelection.has(s.id)) : shapes;
+      const result = exportSvg(subset);
+      if (!result) return;
+      const blob =
+        format === 'svg'
+          ? new Blob([result.svg], { type: 'image/svg+xml' })
+          : await svgToPng(result.svg, result.width, result.height, Math.max(2, window.devicePixelRatio || 1));
+      downloadBlob(blob, exportFileName(room, format));
+    },
+    [shapes, liveSelection, room],
+  );
 
   const zoomToFit = useCallback(() => {
     const b = unionBounds(shapes.map(shapeBounds));
@@ -239,8 +257,11 @@ export function Whiteboard({ connection, room, identity, onRename }: WhiteboardP
           +
         </button>
       </div>
-      <div className="shape-count" data-testid="shape-count">
-        {shapes.length} {shapes.length === 1 ? 'shape' : 'shapes'}
+      <div className="footer-right">
+        <ExportMenu selectionCount={liveSelection.size} disabled={shapes.length === 0} onExport={exportBoard} />
+        <div className="shape-count" data-testid="shape-count">
+          {shapes.length} {shapes.length === 1 ? 'shape' : 'shapes'}
+        </div>
       </div>
     </div>
   );

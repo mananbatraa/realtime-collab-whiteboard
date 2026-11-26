@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BoxShape, FreehandShape, LineShape, TextShape } from '../board/types';
 import { fakeConnection } from '../test/fakeConnection';
 import { Whiteboard } from './Whiteboard';
@@ -324,5 +324,133 @@ describe('Whiteboard undo, view and presence', () => {
     expect(screen.getByTestId('connection-status')).toHaveTextContent('Offline');
     act(() => conn.emit('status', { status: 'connecting' }));
     expect(screen.getByTestId('connection-status')).toHaveTextContent('Connecting');
+  });
+});
+
+describe('Whiteboard resize handles', () => {
+  const filled = { stroke: '#000', fill: '#ccc', strokeWidth: 2 };
+  const click = (canvas: HTMLElement, x: number, y: number) => {
+    fireEvent.pointerDown(canvas, { button: 0, clientX: x, clientY: y });
+    fireEvent.pointerUp(canvas, { clientX: x, clientY: y });
+  };
+
+  it('shows corner handles for a single selected box and resizes it as one undo step', () => {
+    const { board, canvas, drag, add } = setup();
+    const id = add({ type: 'rect', x: 0, y: 0, w: 50, h: 50, ...filled });
+    expect(screen.queryByTestId('resize-handle-se')).toBeNull();
+    click(canvas, 25, 25);
+    expect(screen.getAllByTestId(/^resize-handle-/)).toHaveLength(4);
+    drag([50, 50], [100, 80]);
+    expect(board.getShape(id)).toMatchObject({ x: 0, y: 0, w: 100, h: 80 } satisfies Partial<BoxShape>);
+    act(() => board.undo());
+    expect(board.getShape(id)).toMatchObject({ w: 50, h: 50 });
+  });
+
+  it('locks the aspect ratio while Shift is held', () => {
+    const { board, canvas, drag, add } = setup();
+    const id = add({ type: 'rect', x: 0, y: 0, w: 50, h: 25, ...filled });
+    click(canvas, 25, 10);
+    drag([50, 25], [150, 30], { shiftKey: true });
+    expect(board.getShape(id)).toMatchObject({ w: 150, h: 75 });
+  });
+
+  it('drags a line endpoint', () => {
+    const { board, canvas, drag, add } = setup();
+    const id = add({ type: 'line', x1: 0, y1: 0, x2: 100, y2: 0, ...filled });
+    click(canvas, 50, 0);
+    expect(screen.getAllByTestId(/^resize-handle-/).map((h) => h.dataset.testid)).toEqual([
+      'resize-handle-start',
+      'resize-handle-end',
+    ]);
+    drag([100, 0], [60, 70]);
+    expect(board.getShape(id)).toMatchObject({ x1: 0, y1: 0, x2: 60, y2: 70 } satisfies Partial<LineShape>);
+  });
+
+  it('shows the resize cursor over a handle', () => {
+    const { canvas, add } = setup();
+    add({ type: 'rect', x: 0, y: 0, w: 50, h: 50, ...filled });
+    click(canvas, 25, 25);
+    fireEvent.pointerMove(canvas, { clientX: 51, clientY: 1 });
+    expect(canvas.style.cursor).toBe('nesw-resize');
+    fireEvent.pointerMove(canvas, { clientX: 25, clientY: 25 });
+    expect(canvas.style.cursor).toBe('default');
+  });
+
+  it('hides handles for multi-selection and other tools', () => {
+    const { canvas, key, add } = setup();
+    add({ type: 'rect', x: 0, y: 0, w: 50, h: 50, ...filled });
+    add({ type: 'rect', x: 100, y: 0, w: 50, h: 50, ...filled });
+    click(canvas, 25, 25);
+    expect(screen.getAllByTestId(/^resize-handle-/)).toHaveLength(4);
+    key('r');
+    expect(screen.queryAllByTestId(/^resize-handle-/)).toHaveLength(0);
+    key('v');
+    key('a', { ctrlKey: true });
+    expect(screen.getAllByTestId('selection')).toHaveLength(2);
+    expect(screen.queryAllByTestId(/^resize-handle-/)).toHaveLength(0);
+  });
+});
+
+describe('Whiteboard export', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  function captureDownloads() {
+    const blobs: Blob[] = [];
+    const names: string[] = [];
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((b) => {
+      blobs.push(b as Blob);
+      return 'blob:test';
+    });
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      names.push(this.download);
+    });
+    return { blobs, names };
+  }
+
+  it('is disabled on an empty board', () => {
+    setup();
+    expect(screen.getByRole('button', { name: 'Export' })).toBeDisabled();
+  });
+
+  it('downloads the whole board as SVG', async () => {
+    const { add } = setup();
+    add({ type: 'rect', x: 0, y: 0, w: 50, h: 50, stroke: '#000', fill: '#ccc', strokeWidth: 2 });
+    add({
+      type: 'text',
+      x: 0,
+      y: 80,
+      text: 'Q4 plan',
+      fontSize: 20,
+      stroke: '#000',
+      fill: 'transparent',
+      strokeWidth: 2,
+    });
+    const { blobs, names } = captureDownloads();
+    fireEvent.click(screen.getByRole('button', { name: 'Export' }));
+    expect(screen.getByRole('menu', { name: 'Export board' })).toBeInTheDocument();
+    await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'SVG vector' })));
+    expect(names).toHaveLength(1);
+    expect(names[0]).toMatch(/^whiteboard-test-room-\d{4}-\d{2}-\d{2}\.svg$/);
+    expect(blobs[0]!.type).toBe('image/svg+xml');
+    const svg = await blobs[0]!.text();
+    expect(svg).toContain('<rect');
+    expect(svg).toContain('Q4 plan');
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('exports only the selection when shapes are selected', async () => {
+    const { canvas, add } = setup();
+    add({ type: 'rect', x: 0, y: 0, w: 50, h: 50, stroke: '#000', fill: '#ccc', strokeWidth: 2 });
+    add({ type: 'ellipse', x: 200, y: 0, w: 50, h: 50, stroke: '#000', fill: '#ccc', strokeWidth: 2 });
+    fireEvent.pointerDown(canvas, { button: 0, clientX: 225, clientY: 25 });
+    fireEvent.pointerUp(canvas, {});
+    const { blobs } = captureDownloads();
+    fireEvent.click(screen.getByRole('button', { name: 'Export' }));
+    expect(screen.getByRole('menu', { name: 'Export selection (1)' })).toBeInTheDocument();
+    await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'SVG vector' })));
+    const svg = await blobs[0]!.text();
+    expect(svg).toContain('<ellipse');
+    expect(svg).not.toContain('rx="4"');
   });
 });

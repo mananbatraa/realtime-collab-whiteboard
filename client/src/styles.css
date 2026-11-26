@@ -101,6 +101,7 @@ button {
 .peers,
 .style-panel,
 .zoom-controls,
+.export-menu,
 .shape-count {
   background: var(--panel);
   border: 1px solid var(--border);
@@ -321,10 +322,64 @@ button {
   min-width: 56px;
 }
 
-.shape-count {
+.footer-right {
   position: absolute;
   bottom: 12px;
   right: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.export-menu {
+  position: relative;
+  padding: 4px;
+}
+
+.export-menu .text-button {
+  border: 0;
+}
+
+.export-popover {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  display: flex;
+  flex-direction: column;
+  min-width: 140px;
+  padding: 4px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+}
+
+.export-popover button {
+  text-align: left;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.export-popover button:hover,
+.export-popover button:focus-visible {
+  background: var(--accent-soft);
+}
+
+.export-error {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  white-space: nowrap;
+  font-size: 12px;
+  color: #e03131;
+}
+
+.shape-count {
   padding: 6px 10px;
   font-size: 12px;
   color: var(--muted);
