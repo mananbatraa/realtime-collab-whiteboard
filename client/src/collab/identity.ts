@@ -62,3 +62,20 @@ function safeStorage(): Storage | null {
     return null;
   }
 }
+
+/**
+ * Keeps `mine` unless a peer already uses it; then the first palette colour
+ * nobody uses (or `mine` if the palette is exhausted). Only the newer client
+ * (higher id) gives way, so two clashing clients don't both switch.
+ */
+export function distinctColor(
+  mine: string,
+  myClientId: number,
+  peers: ReadonlyArray<{ clientId: number; color: string }>,
+  palette: readonly string[] = PEER_COLORS,
+): string {
+  const clash = peers.some((p) => p.color === mine && p.clientId < myClientId);
+  if (!clash) return mine;
+  const taken = new Set(peers.map((p) => p.color));
+  return palette.find((c) => !taken.has(c)) ?? mine;
+}

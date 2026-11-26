@@ -4,7 +4,7 @@ import { clampZoom, zoomAt } from '../board/camera';
 import { shapeBounds, unionBounds } from '../board/geometry';
 import type { Point, ShapeStyle, Tool } from '../board/types';
 import type { Connection } from '../collab/connection';
-import type { UserIdentity } from '../collab/identity';
+import { distinctColor, type UserIdentity } from '../collab/identity';
 import { throttle } from '../collab/presence';
 import { useShapes, useUndoState } from '../hooks/useBoard';
 import { useConnectionStatus, usePeers } from '../hooks/useCollab';
@@ -36,10 +36,17 @@ export function Whiteboard({ connection, room, identity, onRename }: WhiteboardP
   const [selection, setSelection] = useState<Set<string>>(() => new Set());
   const [copied, setCopied] = useState(false);
 
-  // Keep presence in sync with identity and selection.
+  // Keep presence in sync with identity and selection. If a peer who joined
+  // earlier already has our colour, show ourselves in a free one instead.
+  const color = distinctColor(
+    identity.color,
+    awareness.clientID,
+    peers.map((p) => ({ clientId: p.clientId, color: p.user.color })),
+  );
+  const me = useMemo(() => ({ name: identity.name, color }), [identity.name, color]);
   useEffect(() => {
-    awareness.setLocalStateField('user', identity);
-  }, [awareness, identity]);
+    awareness.setLocalStateField('user', me);
+  }, [awareness, me]);
   useEffect(() => {
     awareness.setLocalStateField('selection', [...selection]);
   }, [awareness, selection]);
@@ -197,7 +204,7 @@ export function Whiteboard({ connection, room, identity, onRename }: WhiteboardP
           onRedo={() => board.redo()}
         />
         <PeerList
-          me={identity}
+          me={me}
           peers={peers}
           status={status}
           synced={synced}

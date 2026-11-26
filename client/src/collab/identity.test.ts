@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { loadIdentity, PEER_COLORS, randomIdentity, saveIdentity } from './identity';
+import { distinctColor, loadIdentity, PEER_COLORS, randomIdentity, saveIdentity } from './identity';
 
 function memoryStorage(initial: Record<string, string> = {}) {
   const data = new Map(Object.entries(initial));
@@ -47,5 +47,27 @@ describe('identity', () => {
     expect(loadIdentity(throwing).name).toBeTruthy();
     expect(() => saveIdentity({ name: 'a', color: '#000' }, throwing)).not.toThrow();
     expect(loadIdentity(null).name).toBeTruthy();
+  });
+});
+
+describe('distinctColor', () => {
+  const [red, green, blue] = PEER_COLORS;
+  it('keeps my colour when nobody else has it', () => {
+    expect(distinctColor(red!, 5, [{ clientId: 1, color: green! }])).toBe(red);
+  });
+  it('switches to an unused colour when an older client has mine', () => {
+    expect(
+      distinctColor(red!, 5, [
+        { clientId: 1, color: red! },
+        { clientId: 2, color: green! },
+      ]),
+    ).toBe(blue);
+  });
+  it('lets the newer client switch, not the older one', () => {
+    expect(distinctColor(red!, 1, [{ clientId: 5, color: red! }])).toBe(red);
+  });
+  it('keeps my colour when the palette is used up', () => {
+    const peers = PEER_COLORS.map((color, i) => ({ clientId: i, color }));
+    expect(distinctColor(red!, 99, peers)).toBe(red);
   });
 });

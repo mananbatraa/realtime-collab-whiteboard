@@ -295,6 +295,18 @@ describe('Whiteboard undo, view and presence', () => {
     expect(screen.getAllByTestId('peer-selection')).toHaveLength(1);
   });
 
+  it('picks a free colour when an earlier peer already uses mine', () => {
+    const { conn } = setup();
+    expect(conn.awareness.getLocalState()?.user.color).toBe('#000');
+    act(() => {
+      conn.awareness.getStates().set(0, { user: { name: 'Early Bird', color: '#000' }, cursor: null, selection: [] });
+      conn.awareness.emit('change', [{ added: [0], updated: [], removed: [] }, 'remote']);
+    });
+    const mine = conn.awareness.getLocalState()?.user.color;
+    expect(mine).not.toBe('#000');
+    expect(screen.getByTitle('Me Myself (you)')).toHaveStyle({ background: mine });
+  });
+
   it('drops selected shapes that a peer deletes', () => {
     const { board, canvas, add } = setup();
     const id = add({ type: 'rect', x: 0, y: 0, w: 20, h: 20, stroke: '#000', fill: '#ccc', strokeWidth: 2 });

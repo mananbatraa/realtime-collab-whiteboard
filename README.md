@@ -12,7 +12,7 @@ The client is **React + TypeScript**. Sync is built on **[Yjs](https://yjs.dev) 
 
 - **Tools:** select, pan, rectangle, ellipse, line, arrow, freehand pen, text and eraser. Shift snaps lines to 45° and makes squares and circles.
 - **Live sync:** every edit reaches the other people in the room in about a millisecond (see [benchmarks](#benchmarks)). Freehand strokes stream point by point while you draw.
-- **Presence:** named, coloured cursors, other people's selections drawn as dashed outlines, a people list, and an editable display name.
+- **Presence:** named, coloured cursors, other people's selections drawn as dashed outlines, a people list, and an editable display name. When two people get the same colour, the one who joined later switches to a free colour.
 - **Per-user undo/redo:** `Ctrl+Z` reverts only _your_ changes, even when other people have edited since. A drag, a pen stroke or an eraser swipe counts as one step.
 - **Editing:** marquee and shift-click selection, move, restyle (stroke, fill, width), duplicate, bring to front or send to back, delete.
 - **Infinite canvas:** pan with the hand tool, space+drag, the middle mouse button or the scroll wheel. Zoom with Ctrl/⌘+wheel or a trackpad pinch, and zoom to fit with Shift+1.
