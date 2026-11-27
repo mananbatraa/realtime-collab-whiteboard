@@ -1,4 +1,4 @@
-import { shapeBounds, unionBounds } from './geometry';
+import { normalizeAngle, shapeBounds, unionBounds } from './geometry';
 import type { NewShape, Point, Shape } from './types';
 
 /**
@@ -61,18 +61,31 @@ function numbers(o: Record<string, unknown>, keys: readonly string[]): Record<st
   return out;
 }
 
+/**
+ * The optional rotation of a pasted shape: `{}` when absent or 0, the
+ * normalized angle when valid, null (reject) for anything else.
+ */
+function readRotation(o: Record<string, unknown>): { rotation?: number } | null {
+  if (o.rotation === undefined) return {};
+  if (typeof o.rotation !== 'number' || !Number.isFinite(o.rotation) || Math.abs(o.rotation) > 100) return null;
+  const rotation = normalizeAngle(o.rotation);
+  return rotation === 0 ? {} : { rotation };
+}
+
 /** Validates one pasted shape, returning a clean copy or null. */
 export function validateShape(value: unknown): NewShape | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
   const o = value as Record<string, unknown>;
   const style = readStyle(o);
   if (!style) return null;
+  const rot = o.type === 'line' || o.type === 'arrow' ? {} : readRotation(o);
+  if (!rot) return null;
   switch (o.type) {
     case 'rect':
     case 'ellipse': {
       const n = numbers(o, ['x', 'y', 'w', 'h']);
       if (!n || n.w! < 0 || n.h! < 0) return null;
-      return { type: o.type, x: n.x!, y: n.y!, w: n.w!, h: n.h!, ...style };
+      return { type: o.type, x: n.x!, y: n.y!, w: n.w!, h: n.h!, ...style, ...rot };
     }
     case 'line':
     case 'arrow': {
@@ -87,13 +100,13 @@ export function validateShape(value: unknown): NewShape | null {
         return null;
       }
       if (!pts.every(isCoord)) return null;
-      return { type: 'freehand', x: n.x!, y: n.y!, points: [...(pts as number[])], ...style };
+      return { type: 'freehand', x: n.x!, y: n.y!, points: [...(pts as number[])], ...style, ...rot };
     }
     case 'text': {
       const n = numbers(o, ['x', 'y', 'fontSize']);
       if (!n || typeof o.text !== 'string' || o.text.length === 0 || o.text.length > MAX_TEXT) return null;
       if (n.fontSize! <= 0 || n.fontSize! > 1000) return null;
-      return { type: 'text', x: n.x!, y: n.y!, text: o.text, fontSize: n.fontSize!, ...style };
+      return { type: 'text', x: n.x!, y: n.y!, text: o.text, fontSize: n.fontSize!, ...style, ...rot };
     }
     default:
       return null;

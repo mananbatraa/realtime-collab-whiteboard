@@ -1,4 +1,4 @@
-import type { Bounds, FreehandShape, Point, Shape } from './types';
+import type { Bounds, FreehandShape, Point, RotatableShape, Shape } from './types';
 
 export function normalizeRect(a: Point, b: Point): { x: number; y: number; w: number; h: number } {
   return {
@@ -16,7 +16,40 @@ export function textSize(text: string, fontSize: number): { w: number; h: number
   return { w: longest * fontSize * 0.6, h: lines.length * fontSize * 1.25 };
 }
 
-export function shapeBounds(shape: Shape): Bounds {
+export function isRotatable(shape: Shape): shape is RotatableShape {
+  return shape.type !== 'line' && shape.type !== 'arrow';
+}
+
+/** The shape's rotation in radians (0 for lines, arrows and unrotated shapes). */
+export function rotationOf(shape: Shape): number {
+  return isRotatable(shape) && shape.rotation ? shape.rotation : 0;
+}
+
+/** Wraps an angle into (-PI, PI], so repeated rotation never grows without bound. */
+export function normalizeAngle(angle: number): number {
+  const turn = Math.PI * 2;
+  let a = angle % turn;
+  if (a <= -Math.PI) a += turn;
+  else if (a > Math.PI) a -= turn;
+  // Clean up float noise so a full turn reads as exactly 0.
+  return Math.abs(a) < 1e-9 ? 0 : a;
+}
+
+export function rotatePoint(p: Point, center: Point, angle: number): Point {
+  if (angle === 0) return p;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const dx = p.x - center.x;
+  const dy = p.y - center.y;
+  return { x: center.x + dx * cos - dy * sin, y: center.y + dx * sin + dy * cos };
+}
+
+export function boundsCenter(b: Bounds): Point {
+  return { x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2 };
+}
+
+/** Bounds of the shape as if it were not rotated (its own frame). */
+export function localBounds(shape: Shape): Bounds {
   switch (shape.type) {
     case 'rect':
     case 'ellipse':
@@ -50,6 +83,45 @@ export function shapeBounds(shape: Shape): Bounds {
       return { minX: shape.x, minY: shape.y, maxX: shape.x + w, maxY: shape.y + h };
     }
   }
+}
+
+/** The point a shape rotates about: the centre of its unrotated bounds. */
+export function shapeCenter(shape: Shape): Point {
+  return boundsCenter(localBounds(shape));
+}
+
+/** The four corners of the shape's own box, in board coordinates (nw, ne, se, sw). */
+export function shapeCorners(shape: Shape): Point[] {
+  const b = localBounds(shape);
+  const r = rotationOf(shape);
+  const c = boundsCenter(b);
+  return [
+    { x: b.minX, y: b.minY },
+    { x: b.maxX, y: b.minY },
+    { x: b.maxX, y: b.maxY },
+    { x: b.minX, y: b.maxY },
+  ].map((p) => rotatePoint(p, c, r));
+}
+
+/** Axis-aligned bounds in board coordinates, accounting for rotation. */
+export function shapeBounds(shape: Shape): Bounds {
+  if (rotationOf(shape) === 0) return localBounds(shape);
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (const p of shapeCorners(shape)) {
+    xs.push(p.x);
+    ys.push(p.y);
+  }
+  return { minX: Math.min(...xs), minY: Math.min(...ys), maxX: Math.max(...xs), maxY: Math.max(...ys) };
+}
+
+/** SVG `transform` value that draws a shape at its rotation, or undefined when unrotated. */
+export function rotationTransform(shape: Shape): string | undefined {
+  const r = rotationOf(shape);
+  if (r === 0) return undefined;
+  const c = shapeCenter(shape);
+  const f = (v: number) => Math.round(v * 1000) / 1000;
+  return `rotate(${f((r * 180) / Math.PI)} ${f(c.x)} ${f(c.y)})`;
 }
 
 export function unionBounds(list: Bounds[]): Bounds | null {
@@ -91,7 +163,10 @@ function freehandHit(shape: FreehandShape, p: Point, tolerance: number): boolean
  * Whether `p` touches the shape. Filled shapes hit anywhere inside; outlines
  * and strokes hit within `tolerance` (plus half the stroke width) of the line.
  */
-export function hitTest(shape: Shape, p: Point, tolerance = 4): boolean {
+export function hitTest(shape: Shape, point: Point, tolerance = 4): boolean {
+  // Test rotated shapes in their own frame: turn the point back instead.
+  const r = rotationOf(shape);
+  const p = r === 0 ? point : rotatePoint(point, shapeCenter(shape), -r);
   const tol = tolerance + shape.strokeWidth / 2;
   const filled = shape.fill !== 'transparent' && shape.fill !== 'none';
   switch (shape.type) {
@@ -127,7 +202,7 @@ export function hitTest(shape: Shape, p: Point, tolerance = 4): boolean {
     case 'freehand':
       return freehandHit(shape, p, tol);
     case 'text': {
-      const b = shapeBounds(shape);
+      const b = localBounds(shape);
       return p.x >= b.minX && p.x <= b.maxX && p.y >= b.minY && p.y <= b.maxY;
     }
   }

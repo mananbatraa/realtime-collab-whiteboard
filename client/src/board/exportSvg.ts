@@ -1,4 +1,4 @@
-import { arrowHead, freehandPath, shapeBounds, unionBounds } from './geometry';
+import { arrowHead, freehandPath, rotationTransform, shapeBounds, unionBounds } from './geometry';
 import type { Bounds, Shape } from './types';
 
 export interface ExportOptions {
@@ -47,9 +47,11 @@ function shapeToSvg(shape: Shape): string {
     'stroke-linecap': 'round',
     'stroke-linejoin': 'round',
   };
+  const rotate = rotationTransform(shape);
+  const turn: Record<string, string> = rotate ? { transform: rotate } : {};
   switch (shape.type) {
     case 'rect':
-      return `<rect ${attrs({ x: shape.x, y: shape.y, width: shape.w, height: shape.h, rx: 4, fill, ...common })}/>`;
+      return `<rect ${attrs({ x: shape.x, y: shape.y, width: shape.w, height: shape.h, rx: 4, fill, ...common, ...turn })}/>`;
     case 'ellipse':
       return `<ellipse ${attrs({
         cx: shape.x + shape.w / 2,
@@ -58,6 +60,7 @@ function shapeToSvg(shape: Shape): string {
         ry: shape.h / 2,
         fill,
         ...common,
+        ...turn,
       })}/>`;
     case 'line':
       return `<line ${attrs({ x1: shape.x1, y1: shape.y1, x2: shape.x2, y2: shape.y2, fill: 'none', ...common })}/>`;
@@ -73,7 +76,7 @@ function shapeToSvg(shape: Shape): string {
     case 'freehand':
       return `<path ${attrs({
         d: freehandPath(shape.points),
-        transform: `translate(${num(shape.x)} ${num(shape.y)})`,
+        transform: `${rotate ? `${rotate} ` : ''}translate(${num(shape.x)} ${num(shape.y)})`,
         fill: 'none',
         ...common,
       })}/>`;
@@ -92,6 +95,7 @@ function shapeToSvg(shape: Shape): string {
         'font-family': FONT_FAMILY,
         'dominant-baseline': 'hanging',
         fill: stroke,
+        ...turn,
       })} xml:space="preserve">${lines}</text>`;
     }
   }

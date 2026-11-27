@@ -23,7 +23,16 @@ interface ShapeBase extends ShapeStyle {
   z: number;
 }
 
-export interface BoxShape extends ShapeBase {
+/**
+ * Rotation in radians, clockwise on screen, about the centre of the shape's
+ * unrotated bounds. Absent means 0. Lines and arrows have none: their
+ * endpoints already say which way they point.
+ */
+interface Rotatable {
+  rotation?: number;
+}
+
+export interface BoxShape extends ShapeBase, Rotatable {
   type: 'rect' | 'ellipse';
   x: number;
   y: number;
@@ -39,7 +48,7 @@ export interface LineShape extends ShapeBase {
   y2: number;
 }
 
-export interface FreehandShape extends ShapeBase {
+export interface FreehandShape extends ShapeBase, Rotatable {
   type: 'freehand';
   /** Origin; `points` are relative to it, so moving a stroke is O(1). */
   x: number;
@@ -48,7 +57,7 @@ export interface FreehandShape extends ShapeBase {
   points: number[];
 }
 
-export interface TextShape extends ShapeBase {
+export interface TextShape extends ShapeBase, Rotatable {
   type: 'text';
   x: number;
   y: number;
@@ -58,6 +67,7 @@ export interface TextShape extends ShapeBase {
 
 export type Shape = BoxShape | LineShape | FreehandShape | TextShape;
 export type ShapeType = Shape['type'];
+export type RotatableShape = BoxShape | FreehandShape | TextShape;
 
 /** A shape as it is created, before the board assigns id and z. */
 export type NewShape =

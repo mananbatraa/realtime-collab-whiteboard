@@ -1,6 +1,6 @@
 import * as Y from 'yjs';
-import { simplifyPoints } from './geometry';
-import type { ResizePatch } from './resize';
+import { normalizeAngle, simplifyPoints } from './geometry';
+import type { PatchSet, ResizePatch } from './resize';
 import type { NewShape, Shape, ShapeStyle } from './types';
 
 /**
@@ -20,7 +20,16 @@ const NUMBER_FIELDS: Record<Shape['type'], readonly string[]> = {
   text: ['x', 'y', 'fontSize'],
 };
 
+/** Shapes that can carry an optional `rotation` field. */
+const ROTATABLE: ReadonlySet<string> = new Set(['rect', 'ellipse', 'freehand', 'text']);
+
 const isFiniteNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+/** Number fields a resize or rotation may write on a shape of this type. */
+function geometryFields(type: unknown): readonly string[] {
+  const fields = NUMBER_FIELDS[type as Shape['type']] ?? [];
+  return ROTATABLE.has(type as string) ? [...fields, 'rotation'] : fields;
+}
 
 /**
  * Reads a shape out of its Y.Map. Returns null for anything malformed, so a
@@ -42,6 +51,14 @@ export function readShape(id: string, m: YShape): Shape | null {
     const v = m.get(field);
     if (!isFiniteNumber(v)) return null;
     out[field] = v;
+  }
+  if (ROTATABLE.has(t)) {
+    // Optional; anything that isn't a finite number reads as unrotated.
+    const rotation = m.get('rotation');
+    if (isFiniteNumber(rotation)) {
+      const r = normalizeAngle(rotation);
+      if (r !== 0) out.rotation = r;
+    }
   }
   if (t === 'freehand') {
     const pts = m.get('points');
@@ -211,23 +228,37 @@ export class Board {
   }
 
   /**
-   * Applies a resize patch (see `resizeShape`). A `points` entry replaces a
-   * freehand stroke's points in the same transaction, so peers never see the
-   * stroke at its new origin with its old scale.
+   * Applies a resize or rotation patch (see `resizeShape`). A `points` entry
+   * replaces a freehand stroke's points in the same transaction, so peers
+   * never see the stroke at its new origin with its old scale.
    */
   resizeShape(id: string, patch: ResizePatch): void {
-    const m = this.shapes.get(id);
-    if (!m) return;
-    const { points, ...fields } = patch;
+    this.applyPatches(new Map([[id, patch]]));
+  }
+
+  /**
+   * Applies geometry patches to several shapes in one transaction (a group
+   * resize or rotation), so peers see the whole group change at once. Only
+   * geometry fields are written, so a peer's concurrent recolour survives;
+   * shapes a peer deleted meanwhile are skipped.
+   */
+  applyPatches(patches: PatchSet): void {
+    if (patches.size === 0) return;
     this.transact(() => {
-      for (const [key, value] of Object.entries(fields)) {
-        if (!isFiniteNumber(value) || !(NUMBER_FIELDS[m.get('type') as Shape['type']] ?? []).includes(key)) continue;
-        if (m.get(key) !== value) m.set(key, value);
-      }
-      const pts = m.get('points');
-      if (points && pts instanceof Y.Array && points.every(isFiniteNumber)) {
-        pts.delete(0, pts.length);
-        pts.push(points);
+      for (const [id, patch] of patches) {
+        const m = this.shapes.get(id);
+        if (!m) continue;
+        const { points, ...fields } = patch;
+        const allowed = geometryFields(m.get('type'));
+        for (const [key, value] of Object.entries(fields)) {
+          if (!isFiniteNumber(value) || !allowed.includes(key)) continue;
+          if (m.get(key) !== value) m.set(key, value);
+        }
+        const pts = m.get('points');
+        if (points && pts instanceof Y.Array && points.every(isFiniteNumber)) {
+          pts.delete(0, pts.length);
+          pts.push(points);
+        }
       }
     });
   }
@@ -333,6 +364,13 @@ export class Board {
           continue;
         }
         let changed = false;
+        // Fields the version doesn't have (say, a rotation added since) go.
+        for (const key of [...m.keys()]) {
+          if (key === 'type' || key === 'z' || key in fields) continue;
+          // A stored rotation of 0 already reads as unrotated: not a change.
+          if (!(key === 'rotation' && m.get(key) === 0)) changed = true;
+          m.delete(key);
+        }
         for (const [key, value] of Object.entries({ ...fields, z })) {
           if (key === 'points') {
             const pts = m.get('points') as Y.Array<number>;
