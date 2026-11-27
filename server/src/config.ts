@@ -33,6 +33,10 @@ export interface ServerConfig {
    * so view links stop working after a restart.
    */
   shareSecret: string | null;
+  /** Minimum time between automatic room versions; 0 = only manual checkpoints. */
+  historyIntervalMs: number;
+  /** Versions kept per room (oldest automatic ones are pruned first). 0 = history off. */
+  historyMaxVersions: number;
 }
 
 export class ConfigError extends Error {}
@@ -83,5 +87,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     staticDir: env.STATIC_DIR?.trim() || null,
     logLevel: oneOf(env, 'LOG_LEVEL', ['debug', 'info', 'warn', 'error', 'silent'] as const, 'info'),
     shareSecret: secret(env, 'SHARE_SECRET'),
+    historyIntervalMs: int(env, 'HISTORY_INTERVAL_MS', 5 * 60_000),
+    historyMaxVersions: int(env, 'HISTORY_MAX_VERSIONS', 50),
   };
 }

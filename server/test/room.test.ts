@@ -8,6 +8,7 @@ import { Metrics } from '../src/metrics.js';
 import { MemoryPersistence, type Persistence } from '../src/persistence.js';
 import { MessageType, Room, type RoomSocket } from '../src/room.js';
 import { RoomManager } from '../src/rooms.js';
+import { MemoryVersionStore, type VersionStore } from '../src/history.js';
 
 class FakeSocket implements RoomSocket {
   readyState = 1;
@@ -294,5 +295,189 @@ describe('Room view-only connections', () => {
     room.handleMessage(viewer, new Uint8Array([MessageType.Sync, 9, 0]));
     expect(viewer.closed?.code).toBe(1003);
     expect(room.connectionCount).toBe(0);
+  });
+});
+
+describe('Room history', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-27T12:00:00Z'));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const MINUTE = 60_000;
+  const withHistory = (store: VersionStore, intervalMs = 5 * MINUTE, metrics?: Metrics) => ({
+    ...baseOpts(new MemoryPersistence(), metrics),
+    history: { store, intervalMs },
+  });
+
+  async function edit(room: Room, sock: FakeSocket, key: string) {
+    room.handleMessage(sock, updateMessage(makeUpdate(key, key)));
+    await vi.advanceTimersByTimeAsync(300); // past debounce and max wait
+  }
+
+  it('takes an automatic version after edits, at most once per interval', async () => {
+    const store = new MemoryVersionStore(10);
+    const room = new Room('r', withHistory(store));
+    await room.load();
+    const sock = new FakeSocket();
+    room.addConnection(sock);
+
+    await edit(room, sock, 'a');
+    expect(await store.list('r')).toHaveLength(1);
+
+    // More edits inside the interval: snapshots yes, versions no.
+    await vi.advanceTimersByTimeAsync(2 * MINUTE);
+    await edit(room, sock, 'b');
+    expect(await store.list('r')).toHaveLength(1);
+
+    // Interval over, but nothing changed: no new version.
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    await room.flush();
+    expect(await store.list('r')).toHaveLength(1);
+
+    // The next edit after the interval gets one, holding both edits.
+    await edit(room, sock, 'c');
+    const versions = await store.list('r');
+    expect(versions).toHaveLength(2);
+    expect(versions[0]!.reason).toBe('auto');
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, (await store.get('r', versions[0]!.id))!);
+    expect(doc.getMap('m').toJSON()).toEqual({ a: 'a', b: 'b', c: 'c' });
+    await room.destroy();
+  });
+
+  it('remembers the newest stored version across a reload', async () => {
+    const store = new MemoryVersionStore(10);
+    await store.add('r', makeUpdate('old', 1), 'auto', Date.now() - MINUTE);
+    const room = new Room('r', withHistory(store));
+    await room.load();
+    const sock = new FakeSocket();
+    room.addConnection(sock);
+    await edit(room, sock, 'a');
+    // The stored version is only a minute old, so no new one yet.
+    expect(await store.list('r')).toHaveLength(1);
+    await room.destroy();
+  });
+
+  it('only takes manual checkpoints when the interval is 0', async () => {
+    const store = new MemoryVersionStore(10);
+    const room = new Room('r', withHistory(store, 0));
+    await room.load();
+    const sock = new FakeSocket();
+    room.addConnection(sock);
+    await edit(room, sock, 'a');
+    expect(await store.list('r')).toHaveLength(0);
+    const info = await room.checkpoint('manual');
+    expect(info.reason).toBe('manual');
+    expect(await store.list('r')).toEqual([info]);
+    await room.destroy();
+  });
+
+  it('a checkpoint writes the pending snapshot first and captures the latest state', async () => {
+    const store = new MemoryVersionStore(10);
+    const persistence = new MemoryPersistence();
+    const room = new Room('r', { ...withHistory(store, 0), persistence });
+    await room.load();
+    const sock = new FakeSocket();
+    room.addConnection(sock);
+    room.handleMessage(sock, updateMessage(makeUpdate('k', 1))); // not flushed yet
+
+    const info = await room.checkpoint('restore');
+    expect(persistence.snapshots.has('r')).toBe(true);
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, (await store.get('r', info.id))!);
+    expect(doc.getMap('m').get('k')).toBe(1);
+    await room.destroy();
+  });
+
+  it('reports a failed checkpoint and counts it, without breaking snapshots', async () => {
+    const store = new MemoryVersionStore(10);
+    const metrics = new Metrics(() => ({ rooms: 0, connections: 0 }));
+    vi.spyOn(store, 'add').mockRejectedValueOnce(new Error('disk full'));
+    const persistence = new MemoryPersistence();
+    const room = new Room('r', { ...withHistory(store, MINUTE, metrics), persistence });
+    await room.load();
+    const sock = new FakeSocket();
+    room.addConnection(sock);
+
+    // The automatic version fails, the snapshot still lands.
+    await edit(room, sock, 'a');
+    expect(persistence.snapshots.has('r')).toBe(true);
+    expect(metrics.historyErrorsTotal).toBe(1);
+
+    // The room still counts as changed, so the next flush tries again.
+    await edit(room, sock, 'b');
+    expect(await store.list('r')).toHaveLength(1);
+    expect(metrics.historyVersionsTotal).toBe(1);
+
+    vi.spyOn(store, 'add').mockRejectedValueOnce(new Error('disk full'));
+    await expect(room.checkpoint('manual')).rejects.toThrow('failed to save version');
+    expect(metrics.historyErrorsTotal).toBe(2);
+    await room.destroy();
+  });
+
+  it('rejects checkpoints when history is off', async () => {
+    const room = new Room('r', baseOpts(new MemoryPersistence()));
+    await expect(room.checkpoint('manual')).rejects.toThrow('disabled');
+    await room.destroy();
+  });
+
+  it('takes a final automatic version when an edited room is unloaded', async () => {
+    const store = new MemoryVersionStore(10);
+    const manager = new RoomManager(withHistory(store));
+    const room = await manager.get('r');
+    const sock = new FakeSocket();
+    room.addConnection(sock);
+    room.handleMessage(sock, updateMessage(makeUpdate('k', 1)));
+    room.removeConnection(sock);
+    await manager.release(room);
+    expect(manager.size).toBe(0);
+    expect(await store.list('r')).toHaveLength(1);
+  });
+});
+
+describe('RoomManager.use', () => {
+  it('keeps a room loaded while in use and evicts it afterwards', async () => {
+    const manager = new RoomManager(baseOpts(new MemoryPersistence()));
+    let release!: () => void;
+    const pending = manager.use('r', async (room) => {
+      await new Promise<void>((r) => (release = r));
+      return room.name;
+    });
+    await vi.waitFor(() => expect(manager.size).toBe(1));
+    const room = manager.peek('r')!;
+    // A socket coming and going doesn't evict a room someone is using.
+    const sock = new FakeSocket();
+    room.addConnection(sock);
+    room.removeConnection(sock);
+    await manager.release(room);
+    expect(manager.peek('r')).toBe(room);
+
+    release();
+    expect(await pending).toBe('r');
+    expect(manager.size).toBe(0);
+  });
+
+  it('evicts the room even when the callback throws', async () => {
+    const manager = new RoomManager(baseOpts(new MemoryPersistence()));
+    await expect(
+      manager.use('r', async () => {
+        throw new Error('boom');
+      }),
+    ).rejects.toThrow('boom');
+    expect(manager.size).toBe(0);
+  });
+
+  it('does not evict a room with connected sockets', async () => {
+    const manager = new RoomManager(baseOpts(new MemoryPersistence()));
+    const room = await manager.get('r');
+    const sock = new FakeSocket();
+    room.addConnection(sock);
+    await manager.use('r', async () => undefined);
+    expect(manager.peek('r')).toBe(room);
+    await room.destroy();
   });
 });

@@ -5,6 +5,7 @@ import * as decoding from 'lib0/decoding';
 import * as encoding from 'lib0/encoding';
 import type { Logger } from './logger.js';
 import type { Persistence } from './persistence.js';
+import type { VersionInfo, VersionReason, VersionStore } from './history.js';
 import type { Metrics } from './metrics.js';
 
 /** Message types of the y-websocket wire protocol. */
@@ -46,6 +47,12 @@ export interface RoomOptions {
   metrics?: Metrics;
   persistDebounceMs: number;
   persistMaxWaitMs: number;
+  /** Room history. Absent = no versions are kept. */
+  history?: {
+    store: VersionStore;
+    /** Minimum time between automatic versions; 0 turns automatic versions off. */
+    intervalMs: number;
+  };
 }
 
 /**
@@ -66,6 +73,11 @@ export class Room {
   private saving: Promise<void> = Promise.resolve();
   private dirty = false;
   private destroyed = false;
+  private closing = false;
+  /** The document changed since the last version was taken. */
+  private changedSinceVersion = false;
+  /** When the newest version was taken (0 = never). */
+  private lastVersionAt = 0;
 
   constructor(
     readonly name: string,
@@ -80,7 +92,10 @@ export class Room {
       syncProtocol.writeUpdate(encoder, update);
       this.broadcast(encoding.toUint8Array(encoder));
       // Updates applied from the stored snapshot don't need writing back.
-      if (origin !== this) this.markDirty();
+      if (origin !== this) {
+        this.changedSinceVersion = true;
+        this.markDirty();
+      }
     });
 
     this.awareness.on(
@@ -101,6 +116,11 @@ export class Room {
     );
   }
 
+  /** True once `destroy` has started; a closed room can't take connections. */
+  get closed(): boolean {
+    return this.closing;
+  }
+
   get connectionCount(): number {
     return this.conns.size;
   }
@@ -109,6 +129,15 @@ export class Room {
   async load(): Promise<void> {
     const state = await this.opts.persistence.load(this.name);
     if (state) Y.applyUpdate(this.doc, state, this);
+    const history = this.opts.history;
+    if (history) {
+      try {
+        const [latest] = await history.store.list(this.name);
+        this.lastVersionAt = latest?.createdAt ?? 0;
+      } catch (err) {
+        this.opts.logger.warn('failed to read room history', { room: this.name, error: (err as Error).message });
+      }
+    }
   }
 
   /** Register a socket and start the sync handshake (server sends step 1). */
@@ -256,6 +285,7 @@ export class Room {
       try {
         await this.opts.persistence.save(this.name, state);
         if (this.opts.metrics) this.opts.metrics.persistWritesTotal++;
+        if (this.autoVersionDue()) await this.addVersion(state, 'auto');
       } catch (err) {
         // Keep the room dirty so the next change or flush retries.
         this.dirty = true;
@@ -269,9 +299,56 @@ export class Room {
     return this.saving;
   }
 
+  private autoVersionDue(now = Date.now()): boolean {
+    const history = this.opts.history;
+    return (
+      !!history && history.intervalMs > 0 && this.changedSinceVersion && now - this.lastVersionAt >= history.intervalMs
+    );
+  }
+
+  /** Stores `state` as a version. Failures are logged and counted, never thrown. */
+  private async addVersion(state: Uint8Array, reason: VersionReason): Promise<VersionInfo | null> {
+    const history = this.opts.history;
+    if (!history) return null;
+    // Edits that land while the write is running belong to the next version.
+    this.changedSinceVersion = false;
+    try {
+      const info = await history.store.add(this.name, state, reason);
+      this.lastVersionAt = info.createdAt;
+      if (this.opts.metrics) this.opts.metrics.historyVersionsTotal++;
+      return info;
+    } catch (err) {
+      this.changedSinceVersion = true;
+      if (this.opts.metrics) this.opts.metrics.historyErrorsTotal++;
+      this.opts.logger.error('failed to save room version', { room: this.name, error: (err as Error).message });
+      return null;
+    }
+  }
+
+  /**
+   * Takes a version of the current document now (a "checkpoint"), after any
+   * pending snapshot write. Runs in the same queue as snapshot writes, so two
+   * versions of a room are never written at once. Throws if history is off or
+   * the write fails.
+   */
+  checkpoint(reason: Exclude<VersionReason, 'auto'>): Promise<VersionInfo> {
+    if (!this.opts.history) return Promise.reject(new Error('room history is disabled'));
+    const done = this.flush().then(async () => {
+      const info = await this.addVersion(Y.encodeStateAsUpdate(this.doc), reason);
+      if (!info) throw new Error('failed to save version');
+      return info;
+    });
+    this.saving = done.then(
+      () => undefined,
+      () => undefined,
+    );
+    return done;
+  }
+
   /** Flush, close every socket and release the document. */
   async destroy(): Promise<void> {
-    if (this.destroyed) return;
+    if (this.closing) return;
+    this.closing = true;
     await this.flush();
     this.destroyed = true;
     for (const socket of [...this.conns.keys()]) {

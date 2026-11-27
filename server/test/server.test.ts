@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -397,5 +398,98 @@ describe('view-only links', () => {
   it('rejects room paths with broken percent-encoding', async () => {
     const s = await server();
     expect(await upgradeStatus(`ws://127.0.0.1:${s.port}/ws/%E0%A4%A`)).toBe(400);
+  });
+});
+
+describe('room history API', () => {
+  const api = (s: TestServer, p: string, init?: RequestInit) =>
+    fetch(`http://127.0.0.1:${s.port}/api/rooms/${p}`, init);
+
+  it('saves a checkpoint of a live room and serves it back', async () => {
+    const s = await server();
+    const a = client(s.url, 'hist');
+    await synced(a);
+    a.doc.getMap('shapes').set('r1', 'rect');
+
+    // A checkpoint taken right after an edit still captures it.
+    await waitFor(() => s.server.rooms.peek('hist')?.doc.getMap('shapes').has('r1') ?? false);
+    const created = await api(s, 'hist/versions', { method: 'POST' });
+    expect(created.status).toBe(201);
+    const info = (await created.json()) as { id: string; reason: string; bytes: number };
+    expect(info.reason).toBe('manual');
+
+    // The newest entry is the checkpoint (an automatic version may precede it).
+    const list = (await (await api(s, 'hist/versions')).json()) as { versions: unknown[] };
+    expect(list.versions[0]).toEqual(info);
+
+    const res = await api(s, `hist/versions/${info.id}`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('application/octet-stream');
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, new Uint8Array(await res.arrayBuffer()));
+    expect(doc.getMap('shapes').get('r1')).toBe('rect');
+
+    const metrics = await (await fetch(`http://127.0.0.1:${s.port}/metrics`)).text();
+    expect(metrics).toMatch(/whiteboard_history_versions_total [1-9]/);
+  });
+
+  it('checkpoints a room nobody has open, from storage, and unloads it again', async () => {
+    const persistence = new MemoryPersistence();
+    const stored = new Y.Doc();
+    stored.getMap('shapes').set('saved', 1);
+    await persistence.save('cold', Y.encodeStateAsUpdate(stored));
+    const s = await server({}, persistence);
+
+    const created = await api(s, 'cold/versions?reason=restore', { method: 'POST' });
+    expect(created.status).toBe(201);
+    const info = (await created.json()) as { id: string; reason: string };
+    expect(info.reason).toBe('restore');
+    expect(s.server.rooms.size).toBe(0);
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, (await s.server.history!.get('cold', info.id))!);
+    expect(doc.getMap('shapes').get('saved')).toBe(1);
+  });
+
+  it('validates rooms, reasons, ids and methods', async () => {
+    const s = await server();
+    expect((await api(s, 'bad%20room/versions')).status).toBe(400);
+    expect((await api(s, '%E0%A4%A/versions')).status).toBe(400);
+    expect((await api(s, 'ok/versions?reason=auto', { method: 'POST' })).status).toBe(400);
+    expect((await api(s, 'ok/versions/1790000000000-auto')).status).toBe(404);
+    expect((await api(s, 'ok/versions/..%2F..%2Fsecret')).status).toBe(404);
+    expect((await api(s, 'ok/versions', { method: 'DELETE' })).status).toBe(405);
+    expect((await api(s, 'ok/view-link', { method: 'POST' })).status).toBe(405);
+    expect((await api(s, 'ok/other')).status).toBe(404);
+    expect((await fetch(`http://127.0.0.1:${s.port}/api/nope`)).status).toBe(404);
+    expect(await (await api(s, 'ok/versions')).json()).toEqual({ room: 'ok', enabled: true, versions: [] });
+  });
+
+  it('refuses checkpoints from origins outside the allowlist', async () => {
+    const s = await server({ allowedOrigins: ['https://board.example'] });
+    const post = (origin?: string) =>
+      api(s, 'o/versions', { method: 'POST', headers: origin ? { Origin: origin } : {} });
+    expect((await post('https://evil.example')).status).toBe(403);
+    expect((await post()).status).toBe(403);
+    expect((await post('https://board.example')).status).toBe(201);
+  });
+
+  it('reports history as disabled when HISTORY_MAX_VERSIONS is 0', async () => {
+    const s = await server({ historyMaxVersions: 0 });
+    expect(await (await api(s, 'x/versions')).json()).toEqual({ room: 'x', enabled: false, versions: [] });
+    expect((await api(s, 'x/versions', { method: 'POST' })).status).toBe(409);
+  });
+
+  it('keeps versions on disk next to the room snapshots', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'wb-hist-'));
+    try {
+      const s = await server({ persistence: 'file', dataDir: dir }, new FilePersistence(dir));
+      const a = client(s.url, 'disk');
+      await synced(a);
+      a.doc.getMap('shapes').set('k', 1);
+      const info = (await (await api(s, 'disk/versions', { method: 'POST' })).json()) as { id: string };
+      expect(existsSync(path.join(dir, 'history', 'disk', `${info.id}.ybin`))).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

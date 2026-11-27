@@ -1,8 +1,11 @@
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import path from 'node:path';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, type WebSocket, type RawData } from 'ws';
+import { createApiHandler } from './api.js';
 import type { ServerConfig } from './config.js';
+import { FileVersionStore, MemoryVersionStore, type VersionStore } from './history.js';
 import { createLogger, type Logger } from './logger.js';
 import { Metrics } from './metrics.js';
 import { FilePersistence, MemoryPersistence, isValidRoomName, type Persistence } from './persistence.js';
@@ -15,14 +18,13 @@ import { createStaticHandler } from './static.js';
 export const WS_PATH_PREFIX = '/ws/';
 /** View-only WebSocket endpoint: `/ws/view/<token>`. Room names can't contain `/`, so this can't clash. */
 export const WS_VIEW_PREFIX = '/ws/view/';
-/** `GET /api/rooms/<room>/view-link` returns `{ token }` for a room's read-only link. */
-const VIEW_LINK_RE = /^\/api\/rooms\/([^/]+)\/view-link$/;
 
 export interface WhiteboardServer {
   readonly http: Server;
   readonly shareTokens: ShareTokens;
   readonly rooms: RoomManager;
   readonly metrics: Metrics;
+  readonly history: VersionStore | null;
   /** Start listening; resolves with the bound port (useful with port 0). */
   listen(): Promise<number>;
   /** Stop accepting connections, flush every room and close sockets. */
@@ -33,6 +35,8 @@ export interface ServerDeps {
   persistence?: Persistence;
   logger?: Logger;
   shareTokens?: ShareTokens;
+  /** Room history store; `null` turns history off. Defaults from config. */
+  history?: VersionStore | null;
 }
 
 function toUint8(data: RawData): Uint8Array {
@@ -56,12 +60,21 @@ export function createWhiteboardServer(config: ServerConfig, deps: ServerDeps = 
 
   // The gauges callback only runs at scrape time, after `rooms` exists.
   const metrics: Metrics = new Metrics(() => ({ rooms: rooms.size, connections: rooms.connectionCount }));
+  const history =
+    deps.history !== undefined
+      ? deps.history
+      : config.historyMaxVersions === 0
+        ? null
+        : config.persistence === 'file'
+          ? new FileVersionStore(path.join(config.dataDir, 'history'), config.historyMaxVersions)
+          : new MemoryVersionStore(config.historyMaxVersions);
   const rooms: RoomManager = new RoomManager({
     persistence,
     logger,
     metrics,
     persistDebounceMs: config.persistDebounceMs,
     persistMaxWaitMs: config.persistMaxWaitMs,
+    history: history ? { store: history, intervalMs: config.historyIntervalMs } : undefined,
   });
 
   if (!deps.shareTokens && !config.shareSecret) {
@@ -70,6 +83,7 @@ export function createWhiteboardServer(config: ServerConfig, deps: ServerDeps = 
   const shareTokens =
     deps.shareTokens ?? (config.shareSecret ? new ShareTokens(config.shareSecret) : ShareTokens.random());
 
+  const api = createApiHandler({ rooms, shareTokens, history, allowedOrigins: config.allowedOrigins, logger });
   const serveStatic = config.staticDir ? createStaticHandler(config.staticDir) : null;
 
   const http = createServer((req, res) => {
@@ -84,38 +98,20 @@ export function createWhiteboardServer(config: ServerConfig, deps: ServerDeps = 
       res.end(metrics.render());
       return;
     }
-    const viewLink = VIEW_LINK_RE.exec(url.split('?')[0]!);
-    if (viewLink) {
-      const json = (status: number, body: unknown) => {
-        res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-        res.end(JSON.stringify(body));
-      };
-      if (req.method !== 'GET') return json(405, { error: 'method not allowed' });
-      let room: string;
-      try {
-        room = decodeURIComponent(viewLink[1]!);
-      } catch {
-        return json(400, { error: 'invalid room name' });
-      }
-      if (!isValidRoomName(room)) return json(400, { error: 'invalid room name' });
-      return json(200, { room, token: shareTokens.viewToken(room) });
-    }
     const notFound = () => {
       if (res.headersSent) return;
       res.writeHead(404, { 'Content-Type': 'text/plain' });
       res.end('not found');
     };
-    if (!serveStatic) return notFound();
-    serveStatic(req, res).then(
-      (served) => {
-        if (!served) notFound();
-      },
-      (err: unknown) => {
-        logger.error('static file error', { error: (err as Error).message });
-        if (!res.headersSent) res.writeHead(500);
-        res.end();
-      },
-    );
+    const serve = async () => {
+      if (await api(req, res)) return;
+      if (!serveStatic || !(await serveStatic(req, res))) notFound();
+    };
+    serve().catch((err: unknown) => {
+      logger.error('request failed', { url, error: (err as Error).message });
+      if (!res.headersSent) res.writeHead(500);
+      res.end();
+    });
   });
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: config.maxMessageBytes });
@@ -234,6 +230,7 @@ export function createWhiteboardServer(config: ServerConfig, deps: ServerDeps = 
     shareTokens,
     rooms,
     metrics,
+    history,
     listen() {
       return new Promise((resolve, reject) => {
         http.once('error', reject);

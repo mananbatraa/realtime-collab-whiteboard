@@ -12,6 +12,8 @@ describe('loadConfig', () => {
     expect(c.staticDir).toBeNull();
     expect(c.maxConnectionsPerRoom).toBe(50);
     expect(c.shareSecret).toBeNull();
+    expect(c.historyIntervalMs).toBe(300_000);
+    expect(c.historyMaxVersions).toBe(50);
   });
 
   it('reads SHARE_SECRET and requires at least 16 characters', () => {
@@ -45,5 +47,15 @@ describe('loadConfig', () => {
     ['LOG_LEVEL', 'loud'],
   ])('rejects invalid %s=%s', (key, value) => {
     expect(() => loadConfig({ [key]: value })).toThrow(ConfigError);
+  });
+});
+
+describe('history config', () => {
+  it('reads the history interval and limit, and allows turning history off', () => {
+    const c = loadConfig({ HISTORY_INTERVAL_MS: '0', HISTORY_MAX_VERSIONS: '0' });
+    expect(c.historyIntervalMs).toBe(0);
+    expect(c.historyMaxVersions).toBe(0);
+    expect(() => loadConfig({ HISTORY_MAX_VERSIONS: '-1' })).toThrow(ConfigError);
+    expect(() => loadConfig({ HISTORY_INTERVAL_MS: 'soon' })).toThrow(ConfigError);
   });
 });

@@ -11,6 +11,8 @@ export class Metrics {
   persistErrorsTotal = 0;
   /** Document updates sent over view-only connections and dropped. */
   readOnlyUpdatesDroppedTotal = 0;
+  historyVersionsTotal = 0;
+  historyErrorsTotal = 0;
 
   constructor(private readonly gauges: () => { rooms: number; connections: number }) {}
 
@@ -39,6 +41,8 @@ export class Metrics {
       'Document updates from view-only connections that were dropped',
       this.readOnlyUpdatesDroppedTotal,
     );
+    metric('whiteboard_history_versions_total', 'counter', 'Room versions saved to history', this.historyVersionsTotal);
+    metric('whiteboard_history_errors_total', 'counter', 'Room versions that failed to save', this.historyErrorsTotal);
     return `${lines.join('\n')}\n`;
   }
 }
