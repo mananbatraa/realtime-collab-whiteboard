@@ -654,3 +654,68 @@ describe('Whiteboard view-only mode', () => {
     expect(writeText).toHaveBeenCalledWith(window.location.href);
   });
 });
+
+describe('Whiteboard version history', () => {
+  it('restores a saved version as one undoable edit', async () => {
+    const conn = fakeConnection();
+    const board = conn.board;
+    act(() => {
+      board.addShape({ type: 'rect', x: 0, y: 0, w: 10, h: 10, stroke: '#111', fill: 'transparent', strokeWidth: 2 });
+    });
+    const version = structuredClone(board.getShapes());
+    act(() => {
+      board.checkpoint();
+      board.clear();
+      board.addShape({
+        type: 'ellipse',
+        x: 5,
+        y: 5,
+        w: 10,
+        h: 10,
+        stroke: '#111',
+        fill: 'transparent',
+        strokeWidth: 2,
+      });
+      board.checkpoint();
+    });
+    const current = structuredClone(board.getShapes());
+    const created = Date.now() - 60_000;
+    const history = {
+      list: vi.fn(async () => ({
+        enabled: true,
+        versions: [{ id: `${created}-auto`, createdAt: created, reason: 'auto' as const, bytes: 1 }],
+      })),
+      checkpoint: vi.fn(async () => ({
+        id: `${Date.now()}-restore`,
+        createdAt: Date.now(),
+        reason: 'restore' as const,
+        bytes: 1,
+      })),
+      shapes: vi.fn(async () => version),
+    };
+    render(
+      <Whiteboard
+        connection={conn}
+        room="test-room"
+        identity={{ name: 'Me', color: '#000' }}
+        onRename={() => {}}
+        loadViewToken={() => Promise.resolve(VIEW_TOKEN)}
+        history={history}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'History' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Autosave/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Restore this version' }));
+    await screen.findByRole('status');
+    expect(board.getShapes()).toEqual(version);
+    expect(screen.getByTestId('shape-count')).toHaveTextContent('1 shape');
+
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
+    expect(board.getShapes()).toEqual(current);
+  });
+
+  it('has no history button on a view-only board', () => {
+    setup({ readOnly: true });
+    expect(screen.queryByRole('button', { name: 'History' })).toBeNull();
+  });
+});

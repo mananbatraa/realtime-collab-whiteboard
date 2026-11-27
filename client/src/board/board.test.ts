@@ -335,3 +335,97 @@ describe('Board.addShapes', () => {
     expect((board.getShape(id!) as FreehandShape).points).toEqual([0, 0, 3, 4]);
   });
 });
+
+describe('Board.restore', () => {
+  /** A copy of the board's shapes, as a saved version would hold them. */
+  const snapshot = (board: Board) => structuredClone(board.getShapes());
+
+  it('brings back deleted shapes, removes new ones and reverts changes', () => {
+    const board = new Board(new Y.Doc());
+    const kept = board.addShape(box(0, 0));
+    const deleted = board.addShape({ type: 'text', x: 5, y: 5, text: 'hi', fontSize: 16, ...style });
+    const stroke = board.addShape({ type: 'freehand', x: 0, y: 0, points: [0, 0, 5, 5, 10, 0], ...style });
+    const version = snapshot(board);
+
+    board.deleteShapes([deleted]);
+    board.moveShapes([kept], 30, 40);
+    board.setStyle([kept], { stroke: '#f00' });
+    board.resizeShape(stroke, { points: [0, 0, 1, 1] });
+    const added = board.addShape(box(100, 100));
+
+    const result = board.restore(version);
+    expect(result).toEqual({ added: 1, removed: 1, changed: 2 });
+    expect(board.getShapes()).toEqual(version);
+    expect(board.getShape(added)).toBeNull();
+  });
+
+  it('is one undo step, and redo re-applies it', () => {
+    const board = new Board(new Y.Doc());
+    board.addShape(box(0, 0));
+    const version = snapshot(board);
+    board.checkpoint();
+    board.clear();
+    board.addShape(box(50, 50));
+    board.addShape(box(60, 60));
+    const before = snapshot(board);
+
+    board.checkpoint();
+    board.restore(version);
+    board.checkpoint();
+    expect(board.getShapes()).toEqual(version);
+    board.undo();
+    expect(board.getShapes()).toEqual(before);
+    board.redo();
+    expect(board.getShapes()).toEqual(version);
+  });
+
+  it('does nothing to a board that already matches', () => {
+    const board = new Board(new Y.Doc());
+    board.addShape(box(0, 0));
+    board.addShape({ type: 'freehand', x: 0, y: 0, points: [0, 0, 5, 5], ...style });
+    const updates: Uint8Array[] = [];
+    board.doc.on('update', (u: Uint8Array) => updates.push(u));
+    expect(board.restore(snapshot(board))).toEqual({ added: 0, removed: 0, changed: 0 });
+    expect(updates).toHaveLength(0);
+  });
+
+  it('replaces a shape whose type changed or that is malformed now', () => {
+    const board = new Board(new Y.Doc());
+    const id = board.addShape(box(0, 0));
+    const version = snapshot(board);
+    board.doc.transact(() => board.shapes.get(id)!.set('w', 'broken'));
+    expect(board.getShapes()).toHaveLength(0);
+    expect(board.restore(version)).toEqual({ added: 0, removed: 0, changed: 1 });
+    expect(board.getShapes()).toEqual(version);
+  });
+
+  it("keeps a peer's concurrent edit to a shape the restore didn't touch", () => {
+    const a = new Board(new Y.Doc());
+    const untouched = a.addShape(box(0, 0));
+    const version = snapshot(a);
+    const extra = a.addShape(box(50, 50));
+    const b = new Board(new Y.Doc());
+    Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc));
+
+    // Concurrently: b recolours a shape, a restores the version.
+    b.shapes.get(untouched)!.set('fill', '#0f0');
+    a.restore(version);
+    Y.applyUpdate(a.doc, Y.encodeStateAsUpdate(b.doc));
+    Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc));
+
+    for (const board of [a, b]) {
+      expect(board.getShape(extra)).toBeNull();
+      expect(board.getShape(untouched)!.fill).toBe('#0f0');
+    }
+  });
+
+  it('syncs the restore to other clients as ordinary edits', () => {
+    const [a, b] = linkedBoards();
+    a.addShape(box(0, 0));
+    const version = snapshot(a);
+    a.clear();
+    a.addShape(box(9, 9));
+    a.restore(version);
+    expect(b.getShapes()).toEqual(version);
+  });
+});

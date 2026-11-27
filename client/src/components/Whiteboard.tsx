@@ -4,8 +4,9 @@ import { clampZoom, zoomAt } from '../board/camera';
 import { parseClipboard, placeShapes, serializeShapes } from '../board/clipboard';
 import { exportFileName, exportSvg } from '../board/exportSvg';
 import { shapeBounds, unionBounds } from '../board/geometry';
-import type { Point, ShapeStyle, Tool } from '../board/types';
+import type { Point, Shape, ShapeStyle, Tool } from '../board/types';
 import { fetchViewToken, resolveServerUrl, viewUrl, type Connection } from '../collab/connection';
+import { historyApi, type HistoryApi } from '../collab/history';
 import { distinctColor, type UserIdentity } from '../collab/identity';
 import { throttle } from '../collab/presence';
 import { useShapes, useUndoState } from '../hooks/useBoard';
@@ -13,6 +14,7 @@ import { useConnectionStatus, usePeers } from '../hooks/useCollab';
 import { downloadBlob, svgToPng } from '../export/download';
 import { Canvas } from './Canvas';
 import { ExportMenu, type ExportFormat } from './ExportMenu';
+import { HistoryPanel } from './HistoryPanel';
 import { PeerList } from './PeerList';
 import { ShareMenu } from './ShareMenu';
 import { StylePanel } from './StylePanel';
@@ -26,6 +28,8 @@ interface WhiteboardProps {
   onRename(name: string): void;
   /** Fetches a room's view-only token; injectable for tests. */
   loadViewToken?: (room: string) => Promise<string>;
+  /** Room history API; injectable for tests. Defaults to the sync server's. */
+  history?: HistoryApi;
 }
 
 const defaultLoadViewToken = (room: string) => fetchViewToken(resolveServerUrl(window.location), room);
@@ -51,6 +55,7 @@ export function Whiteboard({
   identity,
   onRename,
   loadViewToken = defaultLoadViewToken,
+  history: historyOverride,
 }: WhiteboardProps) {
   const { board, provider, readOnly } = connection;
   const awareness = provider.awareness;
@@ -58,6 +63,11 @@ export function Whiteboard({
   const { canUndo, canRedo } = useUndoState(board);
   const peers = usePeers(awareness);
   const { status, synced } = useConnectionStatus(provider);
+
+  const history = useMemo(
+    () => historyOverride ?? (room && !readOnly ? historyApi(resolveServerUrl(window.location), room) : null),
+    [historyOverride, room, readOnly],
+  );
 
   const [tool, setTool] = useState<Tool>('select');
   const [style, setStyle] = useState<ShapeStyle>({ stroke: '#1e1e1e', fill: 'transparent', strokeWidth: 2 });
@@ -167,6 +177,17 @@ export function Whiteboard({
       downloadBlob(blob, exportFileName(room ?? 'shared', format));
     },
     [shapes, liveSelection, room],
+  );
+
+  /** Applies a saved version as one undoable edit. */
+  const restoreVersion = useCallback(
+    (target: Shape[]) => {
+      board.checkpoint();
+      board.restore(target);
+      board.checkpoint();
+      setSelection(new Set());
+    },
+    [board],
   );
 
   const zoomToFit = useCallback(() => {
@@ -394,6 +415,7 @@ export function Whiteboard({
         </button>
       </div>
       <div className="footer-right">
+        {history && !readOnly && <HistoryPanel api={history} onRestore={restoreVersion} shapeCount={shapes.length} />}
         <ExportMenu selectionCount={liveSelection.size} disabled={shapes.length === 0} onExport={exportBoard} />
         <div className="shape-count" data-testid="shape-count">
           {shapes.length} {shapes.length === 1 ? 'shape' : 'shapes'}

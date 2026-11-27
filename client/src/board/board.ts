@@ -303,6 +303,57 @@ export class Board {
     });
   }
 
+  /**
+   * Makes the board match `target` (e.g. a saved version) in one local
+   * transaction, so it is a single undo step and syncs like any other edit.
+   *
+   * Only the differences are written: shapes missing from `target` are
+   * deleted, missing ones are re-created under their old id, and fields that
+   * differ are set. Untouched shapes stay the same Yjs objects, so a peer who
+   * is editing one of them right now doesn't lose that edit.
+   */
+  restore(target: readonly Shape[]): { added: number; removed: number; changed: number } {
+    const result = { added: 0, removed: 0, changed: 0 };
+    const wanted = new Map(target.map((s) => [s.id, s]));
+    this.transact(() => {
+      for (const id of [...this.shapes.keys()]) {
+        if (!wanted.has(id)) {
+          this.shapes.delete(id);
+          result.removed++;
+        }
+      }
+      for (const shape of target) {
+        const { id, z, ...fields } = shape;
+        const m = this.shapes.get(id);
+        if (!m || m.get('type') !== shape.type || !readShape(id, m)) {
+          if (m) this.shapes.delete(id);
+          this.insert(fields as NewShape, id, z);
+          if (m) result.changed++;
+          else result.added++;
+          continue;
+        }
+        let changed = false;
+        for (const [key, value] of Object.entries({ ...fields, z })) {
+          if (key === 'points') {
+            const pts = m.get('points') as Y.Array<number>;
+            const next = value as number[];
+            const current = pts.toArray();
+            if (current.length !== next.length || current.some((v, i) => v !== next[i])) {
+              pts.delete(0, pts.length);
+              pts.push(next);
+              changed = true;
+            }
+          } else if (m.get(key) !== value) {
+            m.set(key, value);
+            changed = true;
+          }
+        }
+        if (changed) result.changed++;
+      }
+    });
+    return result;
+  }
+
   clear(): void {
     this.transact(() => this.shapes.clear());
   }

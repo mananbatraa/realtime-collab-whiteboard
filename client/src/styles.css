@@ -515,3 +515,103 @@ button {
   outline: 2px dashed var(--border);
   outline-offset: 1px;
 }
+
+/* Version history */
+.history {
+  position: relative;
+  padding: 4px;
+}
+
+.history-panel {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 280px;
+  max-height: min(70vh, 560px);
+  padding: 12px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  overflow: auto;
+}
+
+.history-panel > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.history-save {
+  align-self: flex-start;
+}
+
+.history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.history-list button {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.history-list button:hover,
+.history-list button:focus-visible,
+.history-list button[aria-pressed='true'] {
+  background: var(--accent-soft);
+}
+
+.history-list time {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.history-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.history-preview img {
+  width: 100%;
+  max-height: 160px;
+  object-fit: contain;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+}
+
+.history-meta,
+.history-empty,
+.history-notice,
+.history-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.history-error {
+  color: var(--danger);
+}
