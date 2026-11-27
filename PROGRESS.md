@@ -2,6 +2,28 @@
 
 Handoff notes between build runs. Newest first.
 
+## 2026-11-27, 4:40 PM run (run 5 of the Nov 26-27 slot)
+
+**Done**
+
+- Rotation (`client/src/board/geometry.ts`, `resize.ts`): optional `rotation` field (radians, about the centre of the unrotated box) on rect, ellipse, freehand and text. `shapeBounds` now returns the turned axis-aligned bounds, `localBounds` the unrotated box; hit-testing turns the pointer back into the shape frame. Rendering and SVG export add a `rotate()` transform. Clipboard validates and keeps rotation; `Board.restore` removes fields a version doesn't have (so a later rotation is undone by a restore).
+- Rotation handle (round, 24 px above the top edge, turns with the shape); Shift snaps to 15 degrees. Rotated shapes resize in their own frame with the opposite corner fixed on screen; resize cursors follow the turn.
+- Group transforms for multi-selection: a dashed frame with corner handles scales every shape about the opposite corner, and a rotation handle turns the whole group around its centre (lines orbit by their endpoints). Groups that hold rotated shapes or text scale uniformly and never flip. `Board.applyPatches` writes a whole group in one transaction (one update for peers, one undo step).
+- Fixed while testing: the group frame stayed turned after releasing a rotation until the next render.
+- README: feature, design decision, test table.
+
+**Test status:** all passing locally.
+
+- server vitest: 112 (unchanged)
+- client vitest: 243 (was 205)
+- Playwright e2e: 18 (was 16): rotate by handle with Shift snapping, synced and undone, turned outline picked where drawn; group resize and group rotate reach the other browser, one undo step each
+- lint, prettier, `tsc --noEmit` (both workspaces): clean
+
+**Next steps**
+
+1. Final polish pass on the last run (Nov 27 10:40 PM): refresh the README screenshot (maybe showing a rotated shape and the History panel), confirm CI green, report ALL TESTS PASSING / TESTS FAILING.
+2. Nice to have later: rotate the text editor with rotated text while editing (it opens unrotated today).
+
 ## 2026-11-27, 10:40 AM run (run 4 of the Nov 26-27 slot)
 
 **Done**
