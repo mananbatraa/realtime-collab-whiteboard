@@ -13,6 +13,9 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-info}
       # Set to keep view-only links valid across restarts (16+ characters).
       SHARE_SECRET: ${SHARE_SECRET:-}
+      # Room history: autosave interval and versions kept per room.
+      HISTORY_INTERVAL_MS: ${HISTORY_INTERVAL_MS:-300000}
+      HISTORY_MAX_VERSIONS: ${HISTORY_MAX_VERSIONS:-50}
     volumes:
       - whiteboard-data:/data
     restart: unless-stopped

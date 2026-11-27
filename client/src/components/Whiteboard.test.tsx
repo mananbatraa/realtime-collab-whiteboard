@@ -706,7 +706,7 @@ describe('Whiteboard version history', () => {
     fireEvent.click(screen.getByRole('button', { name: 'History' }));
     fireEvent.click(await screen.findByRole('button', { name: /Autosave/ }));
     fireEvent.click(await screen.findByRole('button', { name: 'Restore this version' }));
-    await screen.findByRole('status');
+    await screen.findByTestId('history-notice');
     expect(board.getShapes()).toEqual(version);
     expect(screen.getByTestId('shape-count')).toHaveTextContent('1 shape');
 

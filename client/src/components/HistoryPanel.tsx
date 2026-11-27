@@ -141,7 +141,7 @@ export function HistoryPanel({ api, onRestore, shapeCount, now = Date.now }: His
                 Save version
               </button>
               {notice && (
-                <p className="history-notice" role="status">
+                <p className="history-notice" role="status" data-testid="history-notice">
                   {notice}
                 </p>
               )}

@@ -2,6 +2,26 @@
 
 Handoff notes between build runs. Newest first.
 
+## 2026-11-27, 10:40 AM run (run 4 of the Nov 26-27 slot)
+
+**Done**
+
+- Room history on the server (`server/src/history.ts`, `api.ts`, `room.ts`, `rooms.ts`): full Yjs snapshots under `data/history/<room>/<createdAt>-<reason>.ybin` (memory store for `PERSISTENCE=memory`). Autosave at most every `HISTORY_INTERVAL_MS` (5 min) and only after edits, taken on the snapshot flush (so also when a room unloads). `POST /api/rooms/<room>/versions?reason=manual|restore` checkpoints (flushes pending edits first, works on rooms nobody has open via `RoomManager.use`, which pins the room until done). `GET .../versions` lists, `GET .../versions/<id>` serves the bytes. Pruning to `HISTORY_MAX_VERSIONS` (50) drops autosaves first. New metrics `whiteboard_history_versions_total` / `_errors_total`. API routes moved out of `server.ts` into `api.ts`.
+- Client History panel (`HistoryPanel.tsx`, `collab/history.ts`, `Board.restore`): list, SVG preview, Save version, Restore. Restore saves a "before a restore" version, then diffs the board to the version in one local transaction (one undo step, untouched shapes stay the same Y.Maps so a peer's concurrent edit survives). Hidden for view-only.
+- README (feature, diagram, config, design decision, test table), `.env.example`, docker-compose.
+
+**Test status:** all passing locally.
+
+- server vitest: 112 (was 79)
+- client vitest: 205 (was 178)
+- Playwright e2e: 16 (was 14): restore reaches both browsers and Ctrl+Z undoes it; a newcomer restores the "before a restore" version
+- lint, prettier, `tsc --noEmit` (both workspaces): clean
+
+**Next steps**
+
+1. (4:40 PM run) Rotation handle, and resizing a multi-selection as a group.
+2. Final polish pass on the last run (Nov 27 10:40 PM): refresh the screenshot (maybe one with the History panel open), confirm CI green, report ALL TESTS PASSING / TESTS FAILING.
+
 ## 2026-11-26, 10:40 PM run (run 3 of the Nov 26-27 slot)
 
 **Done**
