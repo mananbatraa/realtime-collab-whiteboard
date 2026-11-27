@@ -8,13 +8,19 @@ import { Metrics } from './metrics.js';
 import { FilePersistence, MemoryPersistence, isValidRoomName, type Persistence } from './persistence.js';
 import { RoomManager } from './rooms.js';
 import type { Room } from './room.js';
+import { ShareTokens } from './share.js';
 import { createStaticHandler } from './static.js';
 
 /** WebSocket endpoint prefix: clients connect to `/ws/<room>`. */
 export const WS_PATH_PREFIX = '/ws/';
+/** View-only WebSocket endpoint: `/ws/view/<token>`. Room names can't contain `/`, so this can't clash. */
+export const WS_VIEW_PREFIX = '/ws/view/';
+/** `GET /api/rooms/<room>/view-link` returns `{ token }` for a room's read-only link. */
+const VIEW_LINK_RE = /^\/api\/rooms\/([^/]+)\/view-link$/;
 
 export interface WhiteboardServer {
   readonly http: Server;
+  readonly shareTokens: ShareTokens;
   readonly rooms: RoomManager;
   readonly metrics: Metrics;
   /** Start listening; resolves with the bound port (useful with port 0). */
@@ -26,6 +32,7 @@ export interface WhiteboardServer {
 export interface ServerDeps {
   persistence?: Persistence;
   logger?: Logger;
+  shareTokens?: ShareTokens;
 }
 
 function toUint8(data: RawData): Uint8Array {
@@ -57,6 +64,12 @@ export function createWhiteboardServer(config: ServerConfig, deps: ServerDeps = 
     persistMaxWaitMs: config.persistMaxWaitMs,
   });
 
+  if (!deps.shareTokens && !config.shareSecret) {
+    logger.warn('SHARE_SECRET is not set; view-only links will stop working when the server restarts');
+  }
+  const shareTokens =
+    deps.shareTokens ?? (config.shareSecret ? new ShareTokens(config.shareSecret) : ShareTokens.random());
+
   const serveStatic = config.staticDir ? createStaticHandler(config.staticDir) : null;
 
   const http = createServer((req, res) => {
@@ -70,6 +83,22 @@ export function createWhiteboardServer(config: ServerConfig, deps: ServerDeps = 
       res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4' });
       res.end(metrics.render());
       return;
+    }
+    const viewLink = VIEW_LINK_RE.exec(url.split('?')[0]!);
+    if (viewLink) {
+      const json = (status: number, body: unknown) => {
+        res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify(body));
+      };
+      if (req.method !== 'GET') return json(405, { error: 'method not allowed' });
+      let room: string;
+      try {
+        room = decodeURIComponent(viewLink[1]!);
+      } catch {
+        return json(400, { error: 'invalid room name' });
+      }
+      if (!isValidRoomName(room)) return json(400, { error: 'invalid room name' });
+      return json(200, { room, token: shareTokens.viewToken(room) });
     }
     const notFound = () => {
       if (res.headersSent) return;
@@ -106,8 +135,21 @@ export function createWhiteboardServer(config: ServerConfig, deps: ServerDeps = 
       return reject(400, 'Bad Request');
     }
     if (!pathname.startsWith(WS_PATH_PREFIX)) return reject(404, 'Not Found');
-    const roomName = decodeURIComponent(pathname.slice(WS_PATH_PREFIX.length));
-    if (!isValidRoomName(roomName)) return reject(400, 'Invalid room name');
+    let roomName: string;
+    let readOnly = false;
+    if (pathname.startsWith(WS_VIEW_PREFIX)) {
+      const room = shareTokens.roomForViewToken(pathname.slice(WS_VIEW_PREFIX.length));
+      if (!room) return reject(403, 'Invalid view link');
+      roomName = room;
+      readOnly = true;
+    } else {
+      try {
+        roomName = decodeURIComponent(pathname.slice(WS_PATH_PREFIX.length));
+      } catch {
+        return reject(400, 'Invalid room name');
+      }
+      if (!isValidRoomName(roomName)) return reject(400, 'Invalid room name');
+    }
 
     const origin = req.headers.origin;
     if (config.allowedOrigins.length > 0 && (!origin || !config.allowedOrigins.includes(origin))) {
@@ -118,10 +160,10 @@ export function createWhiteboardServer(config: ServerConfig, deps: ServerDeps = 
       return reject(503, 'Room is full');
     }
 
-    wss.handleUpgrade(req, socket, head, (ws) => onConnection(ws, roomName));
+    wss.handleUpgrade(req, socket, head, (ws) => onConnection(ws, roomName, readOnly));
   });
 
-  function onConnection(ws: WebSocket, roomName: string): void {
+  function onConnection(ws: WebSocket, roomName: string, readOnly: boolean): void {
     ws.binaryType = 'arraybuffer';
     alive.set(ws, true);
     ws.on('pong', () => alive.set(ws, true));
@@ -164,9 +206,9 @@ export function createWhiteboardServer(config: ServerConfig, deps: ServerDeps = 
         }
         room = r;
         metrics.connectionsTotal++;
-        r.addConnection(ws);
+        r.addConnection(ws, { readOnly });
         for (const bytes of queued.splice(0)) r.handleMessage(ws, bytes);
-        logger.debug('client joined', { room: roomName, connections: r.connectionCount });
+        logger.debug('client joined', { room: roomName, readOnly, connections: r.connectionCount });
       },
       (err: unknown) => {
         logger.error('failed to load room', { room: roomName, error: (err as Error).message });
@@ -189,6 +231,7 @@ export function createWhiteboardServer(config: ServerConfig, deps: ServerDeps = 
 
   return {
     http,
+    shareTokens,
     rooms,
     metrics,
     listen() {

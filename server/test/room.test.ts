@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 import * as syncProtocol from 'y-protocols/sync';
+import * as decoding from 'lib0/decoding';
 import * as encoding from 'lib0/encoding';
 import { silentLogger } from '../src/logger.js';
 import { Metrics } from '../src/metrics.js';
@@ -208,5 +209,90 @@ describe('RoomManager', () => {
     await expect(mgr.get('x')).rejects.toThrow('io');
     await expect(mgr.get('x')).resolves.toBeDefined();
     await mgr.closeAll();
+  });
+});
+
+function syncStep1Message(doc: Y.Doc): Uint8Array {
+  const enc = encoding.createEncoder();
+  encoding.writeVarUint(enc, MessageType.Sync);
+  syncProtocol.writeSyncStep1(enc, doc);
+  return encoding.toUint8Array(enc);
+}
+
+function step2Message(update: Uint8Array): Uint8Array {
+  const manual = encoding.createEncoder();
+  encoding.writeVarUint(manual, MessageType.Sync);
+  encoding.writeVarUint(manual, syncProtocol.messageYjsSyncStep2);
+  encoding.writeVarUint8Array(manual, update);
+  return encoding.toUint8Array(manual);
+}
+
+describe('Room view-only connections', () => {
+  it('sends the document to a viewer in reply to its sync step 1', () => {
+    const room = new Room('r', baseOpts(new MemoryPersistence()));
+    const editor = new FakeSocket();
+    room.addConnection(editor);
+    room.handleMessage(editor, updateMessage(makeUpdate('title', 'hello')));
+
+    const viewer = new FakeSocket();
+    room.addConnection(viewer, { readOnly: true });
+    viewer.sent = [];
+    const viewerDoc = new Y.Doc();
+    room.handleMessage(viewer, syncStep1Message(viewerDoc));
+    expect(viewer.sent).toHaveLength(1);
+
+    // Apply the reply (step 2) to the viewer's doc.
+    const reply = viewer.sent[0]!;
+    const dec = decoding.createDecoder(reply);
+    expect(decoding.readVarUint(dec)).toBe(MessageType.Sync);
+    syncProtocol.readSyncMessage(dec, encoding.createEncoder(), viewerDoc, null);
+    expect(viewerDoc.getMap('m').get('title')).toBe('hello');
+  });
+
+  it('drops document updates from a viewer but keeps the connection', () => {
+    const metrics = new Metrics(() => ({ rooms: 0, connections: 0 }));
+    const room = new Room('r', baseOpts(new MemoryPersistence(), metrics));
+    const viewer = new FakeSocket();
+    const editor = new FakeSocket();
+    room.addConnection(viewer, { readOnly: true });
+    room.addConnection(editor);
+    editor.sent = [];
+
+    room.handleMessage(viewer, updateMessage(makeUpdate('hacked', true)));
+    room.handleMessage(viewer, step2Message(makeUpdate('also', true)));
+    expect(room.doc.getMap('m').size).toBe(0);
+    expect(editor.sent).toHaveLength(0);
+    expect(viewer.closed).toBeNull();
+    expect(metrics.readOnlyUpdatesDroppedTotal).toBe(2);
+  });
+
+  it('does not count the empty step 2 of a normal handshake as a dropped write', () => {
+    const metrics = new Metrics(() => ({ rooms: 0, connections: 0 }));
+    const room = new Room('r', baseOpts(new MemoryPersistence(), metrics));
+    const viewer = new FakeSocket();
+    room.addConnection(viewer, { readOnly: true });
+    room.handleMessage(viewer, step2Message(Y.encodeStateAsUpdate(new Y.Doc())));
+    expect(metrics.readOnlyUpdatesDroppedTotal).toBe(0);
+  });
+
+  it('still relays editor updates and presence to viewers', () => {
+    const room = new Room('r', baseOpts(new MemoryPersistence()));
+    const viewer = new FakeSocket();
+    const editor = new FakeSocket();
+    room.addConnection(viewer, { readOnly: true });
+    room.addConnection(editor);
+    viewer.sent = [];
+    room.handleMessage(editor, updateMessage(makeUpdate('x', 1)));
+    expect(room.doc.getMap('m').get('x')).toBe(1);
+    expect(viewer.sent.some((m) => m[0] === MessageType.Sync)).toBe(true);
+  });
+
+  it('closes a viewer that sends an unknown sync message type', () => {
+    const room = new Room('r', baseOpts(new MemoryPersistence()));
+    const viewer = new FakeSocket();
+    room.addConnection(viewer, { readOnly: true });
+    room.handleMessage(viewer, new Uint8Array([MessageType.Sync, 9, 0]));
+    expect(viewer.closed?.code).toBe(1003);
+    expect(room.connectionCount).toBe(0);
   });
 });

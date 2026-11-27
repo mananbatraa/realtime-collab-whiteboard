@@ -15,6 +15,12 @@ export const MessageType = {
   QueryAwareness: 3,
 } as const;
 
+/** True for an update that changes nothing (no structs, empty delete set). */
+function isEmptyUpdate(update: Uint8Array): boolean {
+  const { structs, ds } = Y.decodeUpdate(update);
+  return structs.length === 0 && ds.clients.size === 0;
+}
+
 /** The subset of a WebSocket a room needs; lets tests use fakes. */
 export interface RoomSocket {
   readonly readyState: number;
@@ -23,6 +29,16 @@ export interface RoomSocket {
 }
 
 const OPEN = 1;
+
+export interface ConnectionOptions {
+  /** View-only: the socket receives the document and presence but its document updates are dropped. */
+  readOnly?: boolean;
+}
+
+interface Connection {
+  ids: Set<number>;
+  readOnly: boolean;
+}
 
 export interface RoomOptions {
   persistence: Persistence;
@@ -43,8 +59,8 @@ export interface RoomOptions {
 export class Room {
   readonly doc = new Y.Doc({ gc: true });
   readonly awareness = new awarenessProtocol.Awareness(this.doc);
-  /** socket -> awareness client ids that socket introduced. */
-  private readonly conns = new Map<RoomSocket, Set<number>>();
+  /** socket -> awareness client ids that socket introduced, and its access. */
+  private readonly conns = new Map<RoomSocket, Connection>();
   private persistTimer: NodeJS.Timeout | null = null;
   private firstPendingChangeAt: number | null = null;
   private saving: Promise<void> = Promise.resolve();
@@ -72,7 +88,7 @@ export class Room {
       ({ added, updated, removed }: { added: number[]; updated: number[]; removed: number[] }, origin: unknown) => {
         const changed = added.concat(updated, removed);
         const socket = origin as RoomSocket | null;
-        const ids = socket ? this.conns.get(socket) : undefined;
+        const ids = socket ? this.conns.get(socket)?.ids : undefined;
         if (ids) {
           added.forEach((id) => ids.add(id));
           removed.forEach((id) => ids.delete(id));
@@ -96,9 +112,9 @@ export class Room {
   }
 
   /** Register a socket and start the sync handshake (server sends step 1). */
-  addConnection(socket: RoomSocket): void {
+  addConnection(socket: RoomSocket, options: ConnectionOptions = {}): void {
     if (this.destroyed) throw new Error(`room ${this.name} is closed`);
-    this.conns.set(socket, new Set());
+    this.conns.set(socket, { ids: new Set(), readOnly: options.readOnly ?? false });
 
     const encoder = encoding.createEncoder();
     encoding.writeVarUint(encoder, MessageType.Sync);
@@ -119,7 +135,8 @@ export class Room {
    * (protocol error) instead of crashing the room.
    */
   handleMessage(socket: RoomSocket, data: Uint8Array): void {
-    if (!this.conns.has(socket)) return;
+    const conn = this.conns.get(socket);
+    if (!conn) return;
     try {
       const decoder = decoding.createDecoder(data);
       const encoder = encoding.createEncoder();
@@ -127,7 +144,8 @@ export class Room {
       switch (type) {
         case MessageType.Sync: {
           encoding.writeVarUint(encoder, MessageType.Sync);
-          syncProtocol.readSyncMessage(decoder, encoder, this.doc, socket);
+          if (conn.readOnly) this.readOnlySync(decoder, encoder);
+          else syncProtocol.readSyncMessage(decoder, encoder, this.doc, socket);
           // Only sync step 1 produces a reply (step 2); a lone type byte means no reply.
           if (encoding.length(encoder) > 1) this.send(socket, encoding.toUint8Array(encoder));
           break;
@@ -158,9 +176,29 @@ export class Room {
     }
   }
 
+  /**
+   * Sync for a view-only socket: answer its state vector (step 1) so it gets
+   * the document, and drop anything that would change the document (step 2
+   * and updates). Dropping instead of closing keeps a stock y-websocket client
+   * working, since it always sends its own state as step 2.
+   */
+  private readOnlySync(decoder: decoding.Decoder, encoder: encoding.Encoder): void {
+    const sub = decoding.readVarUint(decoder);
+    if (sub === syncProtocol.messageYjsSyncStep1) {
+      syncProtocol.readSyncStep1(decoder, encoder, this.doc);
+      return;
+    }
+    if (sub !== syncProtocol.messageYjsSyncStep2 && sub !== syncProtocol.messageYjsUpdate) {
+      throw new Error(`unknown sync message ${sub}`);
+    }
+    const update = decoding.readVarUint8Array(decoder);
+    // An empty step 2 (a viewer with nothing local) is the normal handshake.
+    if (!isEmptyUpdate(update) && this.opts.metrics) this.opts.metrics.readOnlyUpdatesDroppedTotal++;
+  }
+
   /** Forget a socket and remove the presence it introduced (its cursors). */
   removeConnection(socket: RoomSocket): void {
-    const ids = this.conns.get(socket);
+    const ids = this.conns.get(socket)?.ids;
     if (!ids) return;
     this.conns.delete(socket);
     if (ids.size > 0) {

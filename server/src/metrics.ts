@@ -9,6 +9,8 @@ export class Metrics {
   bytesReceivedTotal = 0;
   persistWritesTotal = 0;
   persistErrorsTotal = 0;
+  /** Document updates sent over view-only connections and dropped. */
+  readOnlyUpdatesDroppedTotal = 0;
 
   constructor(private readonly gauges: () => { rooms: number; connections: number }) {}
 
@@ -31,6 +33,12 @@ export class Metrics {
     metric('whiteboard_bytes_received_total', 'counter', 'WebSocket payload bytes received', this.bytesReceivedTotal);
     metric('whiteboard_persist_writes_total', 'counter', 'Room snapshots written', this.persistWritesTotal);
     metric('whiteboard_persist_errors_total', 'counter', 'Room snapshot writes that failed', this.persistErrorsTotal);
+    metric(
+      'whiteboard_readonly_updates_dropped_total',
+      'counter',
+      'Document updates from view-only connections that were dropped',
+      this.readOnlyUpdatesDroppedTotal,
+    );
     return `${lines.join('\n')}\n`;
   }
 }

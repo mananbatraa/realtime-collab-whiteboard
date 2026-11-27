@@ -28,6 +28,11 @@ export interface ServerConfig {
   /** Optional directory with the built client, served as a SPA. */
   staticDir: string | null;
   logLevel: LogLevel;
+  /**
+   * Key material for read-only share links. Unset = a random key per process,
+   * so view links stop working after a restart.
+   */
+  shareSecret: string | null;
 }
 
 export class ConfigError extends Error {}
@@ -51,6 +56,13 @@ function oneOf<T extends string>(env: NodeJS.ProcessEnv, key: string, allowed: r
   return raw as T;
 }
 
+function secret(env: NodeJS.ProcessEnv, key: string): string | null {
+  const raw = env[key]?.trim();
+  if (!raw) return null;
+  if (raw.length < 16) throw new ConfigError(`${key} must be at least 16 characters`);
+  return raw;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const origins = (env.ALLOWED_ORIGINS ?? '')
     .split(',')
@@ -70,5 +82,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     heartbeatMs: int(env, 'HEARTBEAT_MS', 30_000, 100),
     staticDir: env.STATIC_DIR?.trim() || null,
     logLevel: oneOf(env, 'LOG_LEVEL', ['debug', 'info', 'warn', 'error', 'silent'] as const, 'info'),
+    shareSecret: secret(env, 'SHARE_SECRET'),
   };
 }

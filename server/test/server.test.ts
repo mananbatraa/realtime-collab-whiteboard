@@ -313,3 +313,89 @@ describe('HTTP endpoints', () => {
     }
   });
 });
+
+describe('view-only links', () => {
+  async function viewToken(port: number, room: string): Promise<string> {
+    const res = await fetch(`http://127.0.0.1:${port}/api/rooms/${room}/view-link`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { room: string; token: string };
+    expect(body.room).toBe(room);
+    return body.token;
+  }
+
+  it('issues a stable token per room and validates the room name', async () => {
+    const s = await server();
+    const base = `http://127.0.0.1:${s.port}/api/rooms`;
+    expect(await viewToken(s.port, 'shared')).toBe(await viewToken(s.port, 'shared'));
+    expect((await fetch(`${base}/bad.name/view-link`)).status).toBe(400);
+    expect((await fetch(`${base}/%E0%A4%A/view-link`)).status).toBe(400);
+    expect((await fetch(`${base}/shared/view-link`, { method: 'POST' })).status).toBe(405);
+  });
+
+  it('lets a viewer watch live edits but not make any', async () => {
+    const s = await server();
+    const token = await viewToken(s.port, 'gallery');
+    const editor = client(s.url, 'gallery');
+    editor.doc.getMap('m').set('before', 1);
+    await synced(editor);
+
+    const viewer = client(s.url, `view/${token}`);
+    await synced(viewer);
+    await waitFor(() => viewer.doc.getMap('m').get('before') === 1, 3000, 'initial state');
+
+    editor.doc.getMap('m').set('live', 2);
+    await waitFor(() => viewer.doc.getMap('m').get('live') === 2, 3000, 'live update');
+
+    viewer.doc.getMap('m').set('vandal', true);
+    // Give the server time to (not) apply and relay it.
+    editor.doc.getMap('m').set('after', 3);
+    await waitFor(() => viewer.doc.getMap('m').get('after') === 3, 3000, 'later update');
+    expect(s.server.rooms.peek('gallery')?.doc.getMap('m').has('vandal')).toBe(false);
+    expect(editor.doc.getMap('m').has('vandal')).toBe(false);
+    expect(s.server.metrics.readOnlyUpdatesDroppedTotal).toBeGreaterThan(0);
+    const metrics = await (await fetch(`http://127.0.0.1:${s.port}/metrics`)).text();
+    expect(metrics).toMatch(/whiteboard_readonly_updates_dropped_total [1-9]/);
+  });
+
+  it('shares presence between viewers and editors', async () => {
+    const s = await server();
+    const token = await viewToken(s.port, 'presence-view');
+    const editor = client(s.url, 'presence-view');
+    const viewer = client(s.url, `view/${token}`);
+    await Promise.all([synced(editor), synced(viewer)]);
+    viewer.provider.awareness.setLocalStateField('user', { name: 'Viewer' });
+    await waitFor(
+      () => [...editor.provider.awareness.getStates().values()].some((st) => st.user?.name === 'Viewer'),
+      3000,
+      'viewer presence',
+    );
+  });
+
+  it('rejects forged tokens and tokens from another server secret', async () => {
+    const s = await server({ shareSecret: 'first-secret-0123456789' });
+    const other = await server({ shareSecret: 'other-secret-0123456789' });
+    const foreign = await viewToken(other.port, 'room');
+    const base = `ws://127.0.0.1:${s.port}/ws/view`;
+    expect(await upgradeStatus(`${base}/${foreign}`)).toBe(403);
+    expect(await upgradeStatus(`${base}/room`)).toBe(403);
+    expect(await upgradeStatus(`${base}/`)).toBe(403);
+    expect(await upgradeStatus(`${base}/${await viewToken(s.port, 'room')}`)).toBe(101);
+  });
+
+  it('keeps view links valid across a restart when SHARE_SECRET is set', async () => {
+    const a = await server({ shareSecret: 'stable-secret-0123456789' });
+    const token = await viewToken(a.port, 'durable');
+    const b = await server({ shareSecret: 'stable-secret-0123456789' });
+    expect(await upgradeStatus(`ws://127.0.0.1:${b.port}/ws/view/${token}`)).toBe(101);
+  });
+
+  it('a room literally named "view" is still an ordinary room', async () => {
+    const s = await server();
+    expect(await upgradeStatus(`ws://127.0.0.1:${s.port}/ws/view`)).toBe(101);
+  });
+
+  it('rejects room paths with broken percent-encoding', async () => {
+    const s = await server();
+    expect(await upgradeStatus(`ws://127.0.0.1:${s.port}/ws/%E0%A4%A`)).toBe(400);
+  });
+});

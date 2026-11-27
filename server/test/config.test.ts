@@ -11,6 +11,12 @@ describe('loadConfig', () => {
     expect(c.allowedOrigins).toEqual([]);
     expect(c.staticDir).toBeNull();
     expect(c.maxConnectionsPerRoom).toBe(50);
+    expect(c.shareSecret).toBeNull();
+  });
+
+  it('reads SHARE_SECRET and requires at least 16 characters', () => {
+    expect(loadConfig({ SHARE_SECRET: ' 0123456789abcdef ' }).shareSecret).toBe('0123456789abcdef');
+    expect(() => loadConfig({ SHARE_SECRET: 'too-short' })).toThrow(ConfigError);
   });
 
   it('parses overrides and trims origin lists', () => {
