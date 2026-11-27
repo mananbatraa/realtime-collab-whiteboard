@@ -4,14 +4,20 @@ import type { BoxShape, FreehandShape, LineShape, TextShape } from '../board/typ
 import { fakeConnection } from '../test/fakeConnection';
 import { Whiteboard } from './Whiteboard';
 
-function setup() {
-  const conn = fakeConnection();
+const VIEW_TOKEN = 'view-token-0123456789abcdef';
+
+function setup({
+  readOnly = false,
+  loadViewToken = () => Promise.resolve(VIEW_TOKEN),
+}: { readOnly?: boolean; loadViewToken?: (room: string) => Promise<string> } = {}) {
+  const conn = fakeConnection({ readOnly });
   const utils = render(
     <Whiteboard
       connection={conn}
-      room="test-room"
+      room={readOnly ? null : 'test-room'}
       identity={{ name: 'Me Myself', color: '#000' }}
       onRename={() => {}}
+      loadViewToken={loadViewToken}
     />,
   );
   const canvas = screen.getByTestId('canvas');
@@ -452,5 +458,199 @@ describe('Whiteboard export', () => {
     const svg = await blobs[0]!.text();
     expect(svg).toContain('<ellipse');
     expect(svg).not.toContain('rx="4"');
+  });
+});
+
+/** A minimal DataTransfer for clipboard events in jsdom. */
+function clipboardData(initial = '') {
+  const store = new Map<string, string>([['text/plain', initial]]);
+  return {
+    store,
+    setData: (type: string, value: string) => void store.set(type, value),
+    getData: (type: string) => store.get(type) ?? '',
+  };
+}
+
+const rect = { type: 'rect', x: 0, y: 0, w: 50, h: 50, stroke: '#000', fill: '#ccc', strokeWidth: 2 } as const;
+
+describe('Whiteboard clipboard', () => {
+  it('copies the selection as whiteboard JSON and pastes a copy at the pointer', () => {
+    const { board, canvas, add, key } = setup();
+    add(rect);
+    key('a', { ctrlKey: true });
+    const data = clipboardData();
+    fireEvent.copy(document, { clipboardData: data });
+    expect(JSON.parse(data.store.get('text/plain')!)).toMatchObject({ kind: 'whiteboard/shapes', version: 1 });
+
+    fireEvent.pointerMove(canvas, { clientX: 300, clientY: 200 });
+    fireEvent.paste(document, { clipboardData: clipboardData(data.store.get('text/plain')) });
+    const shapes = board.getShapes();
+    expect(shapes).toHaveLength(2);
+    expect(shapes[1]).toMatchObject({ type: 'rect', x: 275, y: 175, w: 50, h: 50 });
+    // The pasted copy becomes the selection.
+    expect(screen.getAllByTestId('selection')).toHaveLength(1);
+    board.undo();
+    expect(board.getShapes()).toHaveLength(1);
+  });
+
+  it('offsets repeated pastes when the pointer is off the canvas', () => {
+    const { board, add, key } = setup();
+    add(rect);
+    key('a', { ctrlKey: true });
+    const data = clipboardData();
+    fireEvent.copy(document, { clipboardData: data });
+    const text = data.store.get('text/plain')!;
+    fireEvent.paste(document, { clipboardData: clipboardData(text) });
+    fireEvent.paste(document, { clipboardData: clipboardData(text) });
+    expect(board.getShapes().map((s) => (s as { x: number }).x)).toEqual([0, 16, 32]);
+  });
+
+  it('cuts: copies, then deletes the selection', () => {
+    const { board, add, key } = setup();
+    add(rect);
+    key('a', { ctrlKey: true });
+    const data = clipboardData();
+    fireEvent.cut(document, { clipboardData: data });
+    expect(board.getShapes()).toHaveLength(0);
+    expect(data.store.get('text/plain')).toContain('whiteboard/shapes');
+  });
+
+  it('leaves ordinary text pastes and text fields alone', () => {
+    const { board, add, key } = setup();
+    add(rect);
+    fireEvent.paste(document, { clipboardData: clipboardData('just some text') });
+    expect(board.getShapes()).toHaveLength(1);
+
+    key('a', { ctrlKey: true });
+    const data = clipboardData('untouched');
+    fireEvent.copy(screen.getByRole('textbox', { name: 'Your name' }), { clipboardData: data });
+    expect(data.store.get('text/plain')).toBe('untouched');
+  });
+
+  it('does nothing on copy with an empty selection', () => {
+    const { add } = setup();
+    add(rect);
+    const data = clipboardData('before');
+    fireEvent.copy(document, { clipboardData: data });
+    expect(data.store.get('text/plain')).toBe('before');
+  });
+});
+
+describe('Whiteboard nudging', () => {
+  it('moves the selection with arrow keys, 10 units with Shift', () => {
+    const { board, add, key } = setup();
+    const id = add(rect);
+    key('a', { ctrlKey: true });
+    key('ArrowRight');
+    key('ArrowDown', { shiftKey: true });
+    key('ArrowLeft');
+    key('ArrowUp');
+    expect(board.getShape(id)).toMatchObject({ x: 0, y: 9 });
+  });
+
+  it('groups a held key into one undo step', () => {
+    const { board, add, key } = setup();
+    const id = add(rect);
+    board.checkpoint();
+    key('a', { ctrlKey: true });
+    key('ArrowRight');
+    for (let i = 0; i < 5; i++) key('ArrowRight', { repeat: true });
+    expect(board.getShape(id)).toMatchObject({ x: 6 });
+    act(() => board.undo());
+    expect(board.getShape(id)).toMatchObject({ x: 0 });
+  });
+
+  it('ignores arrows without a selection', () => {
+    const { board, add, key } = setup();
+    const id = add(rect);
+    key('ArrowRight');
+    expect(board.getShape(id)).toMatchObject({ x: 0 });
+  });
+});
+
+function copyText() {
+  const writeText = vi.fn(() => Promise.resolve());
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+  return writeText;
+}
+
+describe('Whiteboard sharing', () => {
+  it('offers an edit link and a view-only link', async () => {
+    const writeText = copyText();
+    const loadViewToken = vi.fn(() => Promise.resolve(VIEW_TOKEN));
+    setup({ loadViewToken });
+    expect(loadViewToken).toHaveBeenCalledWith('test-room');
+    await act(async () => {});
+    fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+    await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: /Copy view-only link/ })));
+    expect(writeText).toHaveBeenLastCalledWith(
+      `${window.location.origin}${window.location.pathname}?view=${VIEW_TOKEN}`,
+    );
+    expect(screen.getByRole('button', { name: 'View link copied' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'View link copied' }));
+    await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: /Copy edit link/ })));
+    expect(writeText).toHaveBeenLastCalledWith(window.location.href);
+  });
+
+  it('disables the view-only link when the server cannot issue one', async () => {
+    setup({ loadViewToken: () => Promise.reject(new Error('down')) });
+    await act(async () => {});
+    fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+    expect(screen.getByRole('menuitem', { name: /Copy view-only link/ })).toBeDisabled();
+    expect(screen.getByRole('menuitem', { name: /Copy view-only link/ })).toHaveTextContent('Unavailable');
+  });
+});
+
+describe('Whiteboard view-only mode', () => {
+  it('shows a badge, only select and pan, and no style panel or undo', () => {
+    const loadViewToken = vi.fn(() => Promise.resolve(VIEW_TOKEN));
+    setup({ readOnly: true, loadViewToken });
+    expect(screen.getByTestId('view-only-badge')).toHaveTextContent('View only');
+    const tools = screen
+      .getAllByRole('button', { pressed: false })
+      .concat(screen.getAllByRole('button', { pressed: true }));
+    expect(tools.map((b) => b.getAttribute('aria-label')).sort()).toEqual(['Pan (H)', 'Select (V)']);
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Delete/ })).toBeNull();
+    expect(loadViewToken).not.toHaveBeenCalled();
+  });
+
+  it('can select shapes but not move, delete, nudge, draw or paste', () => {
+    const { board, canvas, add, key, drag } = setup({ readOnly: true });
+    const id = add(rect);
+    fireEvent.pointerDown(canvas, { button: 0, clientX: 25, clientY: 25 });
+    fireEvent.pointerUp(canvas, {});
+    expect(screen.getAllByTestId('selection')).toHaveLength(1);
+    expect(screen.queryByTestId('resize-handle-se')).toBeNull();
+
+    drag([25, 25], [200, 200]);
+    key('Delete');
+    key('ArrowRight');
+    key('d', { ctrlKey: true });
+    key('r');
+    drag([300, 300], [400, 400]);
+    fireEvent.paste(document, {
+      clipboardData: clipboardData(JSON.stringify({ kind: 'whiteboard/shapes', version: 1, shapes: [rect] })),
+    });
+    expect(board.getShapes()).toHaveLength(1);
+    expect(board.getShape(id)).toMatchObject({ x: 0, y: 0 });
+  });
+
+  it('can still copy shapes out to another board (cut only copies)', () => {
+    const { board, add, key } = setup({ readOnly: true });
+    add(rect);
+    key('a', { ctrlKey: true });
+    const data = clipboardData();
+    fireEvent.cut(document, { clipboardData: data });
+    expect(data.store.get('text/plain')).toContain('whiteboard/shapes');
+    expect(board.getShapes()).toHaveLength(1);
+  });
+
+  it('shares its own view-only link', async () => {
+    const writeText = copyText();
+    setup({ readOnly: true });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Share' })));
+    expect(writeText).toHaveBeenCalledWith(window.location.href);
   });
 });

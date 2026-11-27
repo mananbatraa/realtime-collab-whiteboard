@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Camera } from '../board/camera';
 import { clampZoom, zoomAt } from '../board/camera';
+import { parseClipboard, placeShapes, serializeShapes } from '../board/clipboard';
 import { exportFileName, exportSvg } from '../board/exportSvg';
 import { shapeBounds, unionBounds } from '../board/geometry';
 import type { Point, ShapeStyle, Tool } from '../board/types';
-import type { Connection } from '../collab/connection';
+import { fetchViewToken, resolveServerUrl, viewUrl, type Connection } from '../collab/connection';
 import { distinctColor, type UserIdentity } from '../collab/identity';
 import { throttle } from '../collab/presence';
 import { useShapes, useUndoState } from '../hooks/useBoard';
@@ -13,20 +14,45 @@ import { downloadBlob, svgToPng } from '../export/download';
 import { Canvas } from './Canvas';
 import { ExportMenu, type ExportFormat } from './ExportMenu';
 import { PeerList } from './PeerList';
+import { ShareMenu } from './ShareMenu';
 import { StylePanel } from './StylePanel';
-import { TOOLS, Toolbar } from './Toolbar';
+import { TOOLS, Toolbar, VIEWER_TOOLS } from './Toolbar';
 
 interface WhiteboardProps {
   connection: Connection;
-  room: string;
+  /** The room being edited, or null on a view-only link (viewers never learn the room name). */
+  room: string | null;
   identity: UserIdentity;
   onRename(name: string): void;
+  /** Fetches a room's view-only token; injectable for tests. */
+  loadViewToken?: (room: string) => Promise<string>;
 }
 
-const CURSOR_THROTTLE_MS = 40;
+const defaultLoadViewToken = (room: string) => fetchViewToken(resolveServerUrl(window.location), room);
 
-export function Whiteboard({ connection, room, identity, onRename }: WhiteboardProps) {
-  const { board, provider } = connection;
+const CURSOR_THROTTLE_MS = 40;
+/** Arrow keys nudge the selection by this many board units (Shift: NUDGE_LARGE). */
+const NUDGE = 1;
+const NUDGE_LARGE = 10;
+const PASTE_OFFSET = 16;
+const ARROWS: Record<string, [number, number]> = {
+  arrowleft: [-1, 0],
+  arrowright: [1, 0],
+  arrowup: [0, -1],
+  arrowdown: [0, 1],
+};
+
+const isEditable = (el: EventTarget | null) =>
+  el instanceof HTMLElement && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
+
+export function Whiteboard({
+  connection,
+  room,
+  identity,
+  onRename,
+  loadViewToken = defaultLoadViewToken,
+}: WhiteboardProps) {
+  const { board, provider, readOnly } = connection;
   const awareness = provider.awareness;
   const shapes = useShapes(board);
   const { canUndo, canRedo } = useUndoState(board);
@@ -37,7 +63,30 @@ export function Whiteboard({ connection, room, identity, onRename }: WhiteboardP
   const [style, setStyle] = useState<ShapeStyle>({ stroke: '#1e1e1e', fill: 'transparent', strokeWidth: 2 });
   const [camera, setCamera] = useState<Camera>({ x: 0, y: 0, zoom: 1 });
   const [selection, setSelection] = useState<Set<string>>(() => new Set());
-  const [copied, setCopied] = useState(false);
+  const [viewToken, setViewToken] = useState<string | null>(null);
+  const [viewTokenError, setViewTokenError] = useState(false);
+  /** Last pointer position over the canvas, in board coordinates: where a paste lands. */
+  const pointer = useRef<Point | null>(null);
+  /** Consecutive pastes without a pointer step further out, so they don't stack exactly. */
+  const pasteCount = useRef(0);
+
+  // Editors fetch the room's view-only token up front, so copying the link
+  // later is synchronous (some browsers only allow clipboard writes then).
+  useEffect(() => {
+    if (readOnly || !room) return;
+    let cancelled = false;
+    loadViewToken(room).then(
+      (token) => {
+        if (!cancelled) setViewToken(token);
+      },
+      () => {
+        if (!cancelled) setViewTokenError(true);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [readOnly, room, loadViewToken]);
 
   // Keep presence in sync with identity and selection. If a peer who joined
   // earlier already has our colour, show ourselves in a free one instead.
@@ -57,6 +106,14 @@ export function Whiteboard({ connection, room, identity, onRename }: WhiteboardP
   const publishCursor = useMemo(
     () => throttle((p: Point | null) => awareness.setLocalStateField('cursor', p), CURSOR_THROTTLE_MS),
     [awareness],
+  );
+  const onCursorMove = useCallback(
+    (p: Point | null) => {
+      pointer.current = p;
+      if (p) pasteCount.current = 0;
+      publishCursor(p);
+    },
+    [publishCursor],
   );
   useEffect(() => () => publishCursor.cancel(), [publishCursor]);
 
@@ -107,7 +164,7 @@ export function Whiteboard({ connection, room, identity, onRename }: WhiteboardP
         format === 'svg'
           ? new Blob([result.svg], { type: 'image/svg+xml' })
           : await svgToPng(result.svg, result.width, result.height, Math.max(2, window.devicePixelRatio || 1));
-      downloadBlob(blob, exportFileName(room, format));
+      downloadBlob(blob, exportFileName(room ?? 'shared', format));
     },
     [shapes, liveSelection, room],
   );
@@ -128,15 +185,101 @@ export function Whiteboard({ connection, room, identity, onRename }: WhiteboardP
     });
   }, [shapes]);
 
+  const nudgeSelection = useCallback(
+    (dx: number, dy: number, repeat: boolean) => {
+      if (liveSelection.size === 0) return false;
+      // Holding an arrow key is one undo step; separate presses are separate steps.
+      if (!repeat) board.checkpoint();
+      board.moveShapes(liveSelection, dx, dy);
+      return true;
+    },
+    [board, liveSelection],
+  );
+
+  /** Pastes shapes from clipboard text; returns false if it wasn't whiteboard data. */
+  const pasteText = useCallback(
+    (text: string) => {
+      const parsed = parseClipboard(text);
+      if (!parsed) return false;
+      if (parsed.length === 0) return true;
+      const offset = PASTE_OFFSET * ++pasteCount.current;
+      const placed = placeShapes(parsed, pointer.current, offset);
+      board.checkpoint();
+      const ids = board.addShapes(placed);
+      board.checkpoint();
+      setSelection(new Set(ids));
+      return true;
+    },
+    [board],
+  );
+
+  // Clipboard: the native copy/cut/paste events work with the system
+  // clipboard without a permission prompt, and leave text fields alone.
+  const clip = useRef({ shapes, liveSelection, readOnly, pasteText, deleteSelection });
+  clip.current = { shapes, liveSelection, readOnly, pasteText, deleteSelection };
+  useEffect(() => {
+    const onCopy = (e: ClipboardEvent, cut: boolean) => {
+      const c = clip.current;
+      if (isEditable(e.target) || window.getSelection()?.toString() || c.liveSelection.size === 0) return;
+      const selected = c.shapes.filter((s) => c.liveSelection.has(s.id));
+      if (selected.length === 0 || !e.clipboardData) return;
+      e.preventDefault();
+      e.clipboardData.setData('text/plain', serializeShapes(selected));
+      pasteCount.current = 0;
+      if (cut && !c.readOnly) c.deleteSelection();
+    };
+    const copy = (e: ClipboardEvent) => onCopy(e, false);
+    const cut = (e: ClipboardEvent) => onCopy(e, true);
+    const paste = (e: ClipboardEvent) => {
+      const c = clip.current;
+      if (c.readOnly || isEditable(e.target)) return;
+      const text = e.clipboardData?.getData('text/plain');
+      if (text && c.pasteText(text)) e.preventDefault();
+    };
+    document.addEventListener('copy', copy);
+    document.addEventListener('cut', cut);
+    document.addEventListener('paste', paste);
+    return () => {
+      document.removeEventListener('copy', copy);
+      document.removeEventListener('cut', cut);
+      document.removeEventListener('paste', paste);
+    };
+  }, []);
+
   // Keyboard shortcuts.
-  const handlers = useRef({ deleteSelection, duplicateSelection, zoomToFit, shapes });
-  handlers.current = { deleteSelection, duplicateSelection, zoomToFit, shapes };
+  const handlers = useRef({ deleteSelection, duplicateSelection, zoomToFit, nudgeSelection, shapes, readOnly });
+  handlers.current = { deleteSelection, duplicateSelection, zoomToFit, nudgeSelection, shapes, readOnly };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      if (isEditable(e.target)) return;
       const mod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
+      const h = handlers.current;
+      if (mod && key === 'a') {
+        e.preventDefault();
+        setSelection(new Set(h.shapes.map((s) => s.id)));
+        return;
+      }
+      if (key === 'escape') {
+        setSelection(new Set());
+        return;
+      }
+      if (!mod && !e.altKey && e.shiftKey && key === '1') {
+        h.zoomToFit();
+        return;
+      }
+      if (h.readOnly) {
+        // Viewers can select, pan and copy, nothing that edits.
+        const match = TOOLS.find((t) => t.key === key && VIEWER_TOOLS.includes(t.tool));
+        if (match && !mod && !e.altKey) setTool(match.tool);
+        return;
+      }
+      const arrow = ARROWS[key];
+      if (arrow && !mod && !e.altKey) {
+        const step = e.shiftKey ? NUDGE_LARGE : NUDGE;
+        if (h.nudgeSelection(arrow[0] * step, arrow[1] * step, e.repeat)) e.preventDefault();
+        return;
+      }
       if (mod && key === 'z') {
         e.preventDefault();
         if (e.shiftKey) board.redo();
@@ -148,11 +291,6 @@ export function Whiteboard({ connection, room, identity, onRename }: WhiteboardP
         board.redo();
         return;
       }
-      if (mod && key === 'a') {
-        e.preventDefault();
-        setSelection(new Set(handlers.current.shapes.map((s) => s.id)));
-        return;
-      }
       if (mod && key === 'd') {
         e.preventDefault();
         handlers.current.duplicateSelection();
@@ -162,15 +300,7 @@ export function Whiteboard({ connection, room, identity, onRename }: WhiteboardP
         handlers.current.deleteSelection();
         return;
       }
-      if (key === 'escape') {
-        setSelection(new Set());
-        return;
-      }
       if (mod || e.altKey) return;
-      if (e.shiftKey && key === '1') {
-        handlers.current.zoomToFit();
-        return;
-      }
       const match = TOOLS.find((t) => t.key === key);
       if (match) setTool(match.tool);
     };
@@ -178,16 +308,7 @@ export function Whiteboard({ connection, room, identity, onRename }: WhiteboardP
     return () => window.removeEventListener('keydown', onKey);
   }, [board]);
 
-  const copyLink = useCallback(() => {
-    const url = window.location.href;
-    navigator.clipboard?.writeText(url).then(
-      () => {
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1500);
-      },
-      () => setCopied(false),
-    );
-  }, []);
+  const shareViewUrl = readOnly ? window.location.href : viewToken ? viewUrl(window.location, viewToken) : null;
 
   const zoomBy = (factor: number) =>
     setCamera((c) => zoomAt(c, { x: window.innerWidth / 2, y: window.innerHeight / 2 }, factor));
@@ -204,16 +325,24 @@ export function Whiteboard({ connection, room, identity, onRename }: WhiteboardP
         selection={liveSelection}
         onSelectionChange={setSelection}
         peers={peers}
-        onCursorMove={publishCursor}
+        onCursorMove={onCursorMove}
+        readOnly={readOnly}
       />
       <header className="topbar">
         <div className="brand">
           <strong>Whiteboard</strong>
-          <span className="room" title="Room">
-            #{room}
-          </span>
+          {room ? (
+            <span className="room" title="Room">
+              #{room}
+            </span>
+          ) : (
+            <span className="badge-view-only" data-testid="view-only-badge" title="You can watch and copy, not edit">
+              View only
+            </span>
+          )}
         </div>
         <Toolbar
+          readOnly={readOnly}
           tool={tool}
           onToolChange={setTool}
           canUndo={canUndo}
@@ -228,19 +357,25 @@ export function Whiteboard({ connection, room, identity, onRename }: WhiteboardP
           synced={synced}
           savesLocally={connection.local !== null}
           onRename={onRename}
-          onCopyLink={copyLink}
-          copied={copied}
-        />
+        >
+          <ShareMenu
+            editUrl={readOnly ? null : window.location.href}
+            viewUrl={shareViewUrl}
+            viewError={viewTokenError}
+          />
+        </PeerList>
       </header>
-      <StylePanel
-        style={style}
-        onChange={changeStyle}
-        selectionCount={liveSelection.size}
-        onDelete={deleteSelection}
-        onDuplicate={duplicateSelection}
-        onBringToFront={() => board.bringToFront(liveSelection)}
-        onSendToBack={() => board.sendToBack(liveSelection)}
-      />
+      {!readOnly && (
+        <StylePanel
+          style={style}
+          onChange={changeStyle}
+          selectionCount={liveSelection.size}
+          onDelete={deleteSelection}
+          onDuplicate={duplicateSelection}
+          onBringToFront={() => board.bringToFront(liveSelection)}
+          onSendToBack={() => board.sendToBack(liveSelection)}
+        />
+      )}
       <div className="zoom-controls">
         <button type="button" className="tool-button" aria-label="Zoom out" onClick={() => zoomBy(1 / 1.2)}>
           −

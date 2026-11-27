@@ -1,0 +1,153 @@
+import { shapeBounds, unionBounds } from './geometry';
+import type { NewShape, Point, Shape } from './types';
+
+/**
+ * Copy and paste of shapes through the system clipboard.
+ *
+ * Shapes travel as plain-text JSON with a marker, so they paste between
+ * boards, tabs and browsers, and pasting into a text editor shows something
+ * readable. Pasted text is untrusted: anything malformed is rejected and only
+ * known fields are kept, the same way the board treats a peer's shapes.
+ */
+
+export const CLIPBOARD_KIND = 'whiteboard/shapes';
+export const CLIPBOARD_VERSION = 1;
+/** Upper bounds that keep one paste from flooding the shared document. */
+export const MAX_PASTE_SHAPES = 2000;
+const MAX_POINTS = 20_000;
+const MAX_TEXT = 10_000;
+const MAX_STYLE_LENGTH = 64;
+const MAX_COORD = 1e7;
+
+interface ClipboardPayload {
+  kind: typeof CLIPBOARD_KIND;
+  version: typeof CLIPBOARD_VERSION;
+  shapes: NewShape[];
+}
+
+/** Strips board-assigned fields (id, stacking) and keeps bottom-to-top order. */
+function toNewShape(shape: Shape): NewShape {
+  const { id: _id, z: _z, ...rest } = shape;
+  return rest as NewShape;
+}
+
+export function serializeShapes(shapes: readonly Shape[]): string {
+  const ordered = [...shapes].sort((a, b) => a.z - b.z || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const payload: ClipboardPayload = {
+    kind: CLIPBOARD_KIND,
+    version: CLIPBOARD_VERSION,
+    shapes: ordered.map(toNewShape),
+  };
+  return JSON.stringify(payload);
+}
+
+const isCoord = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= MAX_COORD;
+const isStyle = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= MAX_STYLE_LENGTH;
+
+function readStyle(o: Record<string, unknown>) {
+  if (!isStyle(o.stroke) || !isStyle(o.fill)) return null;
+  const strokeWidth = o.strokeWidth;
+  if (typeof strokeWidth !== 'number' || !(strokeWidth > 0 && strokeWidth <= 100)) return null;
+  return { stroke: o.stroke, fill: o.fill, strokeWidth };
+}
+
+function numbers(o: Record<string, unknown>, keys: readonly string[]): Record<string, number> | null {
+  const out: Record<string, number> = {};
+  for (const k of keys) {
+    const v = o[k];
+    if (!isCoord(v)) return null;
+    out[k] = v;
+  }
+  return out;
+}
+
+/** Validates one pasted shape, returning a clean copy or null. */
+export function validateShape(value: unknown): NewShape | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const o = value as Record<string, unknown>;
+  const style = readStyle(o);
+  if (!style) return null;
+  switch (o.type) {
+    case 'rect':
+    case 'ellipse': {
+      const n = numbers(o, ['x', 'y', 'w', 'h']);
+      if (!n || n.w! < 0 || n.h! < 0) return null;
+      return { type: o.type, x: n.x!, y: n.y!, w: n.w!, h: n.h!, ...style };
+    }
+    case 'line':
+    case 'arrow': {
+      const n = numbers(o, ['x1', 'y1', 'x2', 'y2']);
+      if (!n) return null;
+      return { type: o.type, x1: n.x1!, y1: n.y1!, x2: n.x2!, y2: n.y2!, ...style };
+    }
+    case 'freehand': {
+      const n = numbers(o, ['x', 'y']);
+      const pts = o.points;
+      if (!n || !Array.isArray(pts) || pts.length < 2 || pts.length % 2 !== 0 || pts.length > MAX_POINTS * 2) {
+        return null;
+      }
+      if (!pts.every(isCoord)) return null;
+      return { type: 'freehand', x: n.x!, y: n.y!, points: [...(pts as number[])], ...style };
+    }
+    case 'text': {
+      const n = numbers(o, ['x', 'y', 'fontSize']);
+      if (!n || typeof o.text !== 'string' || o.text.length === 0 || o.text.length > MAX_TEXT) return null;
+      if (n.fontSize! <= 0 || n.fontSize! > 1000) return null;
+      return { type: 'text', x: n.x!, y: n.y!, text: o.text, fontSize: n.fontSize!, ...style };
+    }
+    default:
+      return null;
+  }
+}
+
+/**
+ * Parses clipboard text. Returns null if it isn't whiteboard data at all, so
+ * the caller can ignore an ordinary text paste. Invalid shapes inside valid
+ * whiteboard data are skipped.
+ */
+export function parseClipboard(text: string): NewShape[] | null {
+  if (!text.trimStart().startsWith('{')) return null;
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (typeof data !== 'object' || data === null) return null;
+  const payload = data as Partial<ClipboardPayload>;
+  if (payload.kind !== CLIPBOARD_KIND || payload.version !== CLIPBOARD_VERSION || !Array.isArray(payload.shapes)) {
+    return null;
+  }
+  const out: NewShape[] = [];
+  for (const item of payload.shapes.slice(0, MAX_PASTE_SHAPES)) {
+    const shape = validateShape(item);
+    if (shape) out.push(shape);
+  }
+  return out;
+}
+
+export function translateShape(shape: NewShape, dx: number, dy: number): NewShape {
+  if (shape.type === 'line' || shape.type === 'arrow') {
+    const l = shape as Extract<NewShape, { x1: number }>;
+    return { ...l, x1: l.x1 + dx, y1: l.y1 + dy, x2: l.x2 + dx, y2: l.y2 + dy };
+  }
+  const p = shape as Exclude<NewShape, { x1: number }>;
+  return { ...p, x: p.x + dx, y: p.y + dy };
+}
+
+/**
+ * Where to put pasted shapes: centred on `target` (the pointer) when given,
+ * otherwise shifted by `fallbackOffset` so a paste never lands exactly on
+ * top of the original.
+ */
+export function placeShapes(shapes: readonly NewShape[], target: Point | null, fallbackOffset: number): NewShape[] {
+  const bounds = unionBounds(shapes.map((s) => shapeBounds({ ...s, id: '', z: 0 } as Shape)));
+  if (!bounds) return [];
+  let dx = fallbackOffset;
+  let dy = fallbackOffset;
+  if (target) {
+    dx = Math.round(target.x - (bounds.minX + bounds.maxX) / 2);
+    dy = Math.round(target.y - (bounds.minY + bounds.maxY) / 2);
+  }
+  return shapes.map((s) => translateShape(s, dx, dy));
+}

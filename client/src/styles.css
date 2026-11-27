@@ -438,3 +438,80 @@ button {
     bottom: 60px;
   }
 }
+
+/* Share menu */
+.share-menu {
+  position: relative;
+}
+
+.share-popover {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 220px;
+  padding: 4px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+}
+
+.share-popover button {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.share-popover button span {
+  font-size: 12px;
+  opacity: 0.7;
+}
+
+.share-popover button:hover:not(:disabled),
+.share-popover button:focus-visible {
+  background: var(--accent-soft);
+}
+
+.share-popover button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.share-error {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  white-space: nowrap;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #e03131;
+  color: #fff;
+  font-size: 12px;
+}
+
+/* View-only boards */
+.badge-view-only {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.avatar-viewer {
+  opacity: 0.6;
+  outline: 2px dashed var(--border);
+  outline-offset: 1px;
+}

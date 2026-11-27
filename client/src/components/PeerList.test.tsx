@@ -11,8 +11,6 @@ function renderList(overrides: Partial<Parameters<typeof PeerList>[0]> = {}) {
     status: 'connected' as const,
     synced: true,
     onRename: vi.fn(),
-    onCopyLink: vi.fn(),
-    copied: false,
     ...overrides,
   };
   render(<PeerList {...props} />);
@@ -40,15 +38,9 @@ describe('PeerList', () => {
     expect(input).toHaveValue('Ada Lovelace');
   });
 
-  it('copies the share link', () => {
-    const props = renderList();
-    fireEvent.click(screen.getByRole('button', { name: 'Share' }));
-    expect(props.onCopyLink).toHaveBeenCalled();
-  });
-
-  it('confirms a copied link', () => {
-    renderList({ copied: true });
-    expect(screen.getByRole('button', { name: 'Link copied' })).toBeInTheDocument();
+  it('renders the share control it is given', () => {
+    renderList({ children: <button type="button">Share</button> });
+    expect(screen.getByRole('button', { name: 'Share' })).toBeInTheDocument();
   });
 
   it('explains what happens to edits while offline', () => {

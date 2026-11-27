@@ -308,3 +308,30 @@ describe('Board.resizeShape', () => {
     expect(b.getShape(id)).toMatchObject({ w: 50, stroke: '#e03131' });
   });
 });
+
+describe('Board.addShapes', () => {
+  it('adds many shapes above existing ones, in order, as one undo step', () => {
+    const board = new Board(new Y.Doc());
+    const existing = board.addShape(box());
+    board.checkpoint();
+    const ids = board.addShapes([box(1, 1), { type: 'line', x1: 0, y1: 0, x2: 5, y2: 5, ...style }, box(2, 2)]);
+    expect(ids).toHaveLength(3);
+    expect(new Set(ids).size).toBe(3);
+    expect(board.getShapes().map((s) => s.id)).toEqual([existing, ...ids]);
+    board.undo();
+    expect(board.getShapes().map((s) => s.id)).toEqual([existing]);
+  });
+
+  it('is a no-op for an empty list', () => {
+    const board = new Board(new Y.Doc());
+    expect(board.addShapes([])).toEqual([]);
+    expect(board.canUndo).toBe(false);
+  });
+
+  it('copies freehand points into a Y.Array', () => {
+    const board = new Board(new Y.Doc());
+    const [id] = board.addShapes([{ type: 'freehand', x: 5, y: 5, points: [0, 0, 3, 4], ...style }]);
+    expect(board.shapes.get(id!)!.get('points')).toBeInstanceOf(Y.Array);
+    expect((board.getShape(id!) as FreehandShape).points).toEqual([0, 0, 3, 4]);
+  });
+});

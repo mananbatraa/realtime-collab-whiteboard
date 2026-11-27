@@ -6,7 +6,7 @@ import type { Connection } from '../collab/connection';
 type Handler = (...args: never[]) => void;
 
 /** A Connection backed by a local Y.Doc and a real Awareness, without a network. */
-export function fakeConnection(): Connection & {
+export function fakeConnection({ readOnly = false }: { readOnly?: boolean } = {}): Connection & {
   awareness: Awareness;
   emit(event: string, ...args: unknown[]): void;
 } {
@@ -29,6 +29,7 @@ export function fakeConnection(): Connection & {
     },
   };
   return {
+    readOnly,
     doc,
     board,
     awareness,

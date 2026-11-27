@@ -45,6 +45,8 @@ export interface CanvasProps {
   peers: Peer[];
   onCursorMove(point: Point | null): void;
   fontSize?: number;
+  /** View-only: clicking selects, but nothing can be drawn, moved, resized or edited. */
+  readOnly?: boolean;
 }
 
 const SELECTION_PAD = 4;
@@ -64,6 +66,7 @@ export function Canvas({
   peers,
   onCursorMove,
   fontSize = 20,
+  readOnly = false,
 }: CanvasProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const gesture = useRef<Gesture>({ kind: 'none' });
@@ -124,7 +127,7 @@ export function Canvas({
 
   /** The one selected shape, when exactly one is selected: only it gets resize handles. */
   const resizable = (): Shape | null => {
-    if (tool !== 'select' || selection.size !== 1) return null;
+    if (readOnly || tool !== 'select' || selection.size !== 1) return null;
     const [id] = selection;
     return board.getShape(id!) ?? null;
   };
@@ -177,6 +180,8 @@ export function Canvas({
       gesture.current = { kind: 'pan', last: screenPoint(e) };
       return;
     }
+    // The toolbar only offers select and pan to viewers; guard anyway.
+    if (readOnly && tool !== 'select') return;
 
     if (isDragTool(tool)) {
       board.checkpoint();
@@ -222,7 +227,7 @@ export function Canvas({
             next = new Set([hit.id]);
             onSelectionChange(next as Set<string>);
           }
-          if (next.has(hit.id)) {
+          if (next.has(hit.id) && !readOnly) {
             board.checkpoint();
             gesture.current = { kind: 'move', ids: [...next], last: p, moved: false };
           }
@@ -321,7 +326,7 @@ export function Canvas({
   };
 
   const onDoubleClick = (e: ReactMouseEvent<HTMLDivElement>) => {
-    if (tool !== 'select' && tool !== 'text') return;
+    if (readOnly || (tool !== 'select' && tool !== 'text')) return;
     const hit = shapeAt(board.getShapes(), worldPoint(e), tolerance);
     if (hit?.type === 'text') {
       setTextEdit({ id: hit.id, x: hit.x, y: hit.y, value: hit.text });
@@ -386,7 +391,7 @@ export function Canvas({
           {selected.map((s) => (
             <SelectionBox key={s.id} shape={s} color="var(--accent)" zoom={camera.zoom} />
           ))}
-          {tool === 'select' && selected.length === 1 && editingId !== selected[0]!.id && (
+          {!readOnly && tool === 'select' && selected.length === 1 && editingId !== selected[0]!.id && (
             <ResizeHandles shape={selected[0]!} zoom={camera.zoom} />
           )}
           {marquee && (

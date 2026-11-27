@@ -1,35 +1,49 @@
 import { useCallback, useEffect, useState } from 'react';
-import { connect, randomRoomName, resolveServerUrl, roomFromSearch, type Connection } from './collab/connection';
+import {
+  connect,
+  randomRoomName,
+  resolveServerUrl,
+  roomFromSearch,
+  viewTokenFromSearch,
+  type BoardAccess,
+  type Connection,
+} from './collab/connection';
 import { loadIdentity, saveIdentity, type UserIdentity } from './collab/identity';
 import { Whiteboard } from './components/Whiteboard';
 
-/** Room from `?room=`, or a fresh one written back into the URL so it can be shared. */
-function useRoom(): string {
-  const [room] = useState(() => {
+/**
+ * What this page opens: `?view=<token>` is a view-only link, `?room=` an
+ * editable room. With neither, a fresh room is created and written back into
+ * the URL so it can be shared.
+ */
+function useAccess(): BoardAccess {
+  const [access] = useState<BoardAccess>(() => {
+    const token = viewTokenFromSearch(window.location.search);
+    if (token) return { mode: 'view', token };
     const existing = roomFromSearch(window.location.search);
-    if (existing) return existing;
+    if (existing) return { mode: 'edit', room: existing };
     const fresh = randomRoomName();
     const url = new URL(window.location.href);
     url.searchParams.set('room', fresh);
     window.history.replaceState(null, '', url);
-    return fresh;
+    return { mode: 'edit', room: fresh };
   });
-  return room;
+  return access;
 }
 
 export function App() {
-  const room = useRoom();
+  const access = useAccess();
   const [identity, setIdentity] = useState<UserIdentity>(() => loadIdentity());
   const [connection, setConnection] = useState<Connection | null>(null);
 
   useEffect(() => {
-    const conn = connect(resolveServerUrl(window.location), room, loadIdentity());
+    const conn = connect(resolveServerUrl(window.location), access, loadIdentity());
     setConnection(conn);
     return () => {
       conn.destroy();
       setConnection(null);
     };
-  }, [room]);
+  }, [access]);
 
   const rename = useCallback((name: string) => {
     setIdentity((prev) => {
@@ -40,5 +54,12 @@ export function App() {
   }, []);
 
   if (!connection) return null;
-  return <Whiteboard connection={connection} room={room} identity={identity} onRename={rename} />;
+  return (
+    <Whiteboard
+      connection={connection}
+      room={access.mode === 'edit' ? access.room : null}
+      identity={identity}
+      onRename={rename}
+    />
+  );
 }

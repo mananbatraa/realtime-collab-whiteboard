@@ -9,6 +9,8 @@ export interface PresenceState {
   cursor: Point | null;
   /** Ids of the shapes this user has selected. */
   selection: string[];
+  /** Watching through a view-only link. */
+  viewer?: boolean;
 }
 
 export interface Peer extends PresenceState {
@@ -35,6 +37,7 @@ export function getPeers(awareness: Awareness): Peer[] {
       user: state.user,
       cursor: state.cursor ?? null,
       selection: (state.selection ?? []).filter((id): id is string => typeof id === 'string'),
+      viewer: state.viewer === true,
     });
   });
   return peers.sort((a, b) => a.clientId - b.clientId);

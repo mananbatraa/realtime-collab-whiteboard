@@ -7,7 +7,12 @@ import type { PresenceState } from './presence';
 
 export type ConnectionStatus = 'connecting' | 'connected' | 'disconnected';
 
+/** What a page is connected to: a room it can edit, or a view-only link. */
+export type BoardAccess = { mode: 'edit'; room: string } | { mode: 'view'; token: string };
+
 export interface Connection {
+  /** True for a view-only link: the server drops document edits, so the UI offers none. */
+  readOnly: boolean;
   doc: Y.Doc;
   board: Board;
   provider: WebsocketProvider;
@@ -62,14 +67,56 @@ export function roomFromSearch(search: string): string | null {
   return room && isValidRoom(room) ? room : null;
 }
 
-export function connect(serverUrl: string, room: string, identity: UserIdentity): Connection {
+const VIEW_TOKEN_RE = /^[A-Za-z0-9_-]{16,256}$/;
+
+/** View-only token from `?view=`; malformed or missing yields null. */
+export function viewTokenFromSearch(search: string): string | null {
+  const token = new URLSearchParams(search).get('view');
+  return token && VIEW_TOKEN_RE.test(token) ? token : null;
+}
+
+/** The page URL for a view-only token, keeping the current path. */
+export function viewUrl(location: Pick<Location, 'origin' | 'pathname'>, token: string): string {
+  return `${location.origin}${location.pathname}?view=${encodeURIComponent(token)}`;
+}
+
+/**
+ * HTTP base of the sync server, derived from its WebSocket URL:
+ * `wss://host/ws` -> `https://host`.
+ */
+export function httpBaseFromWs(wsUrl: string): string {
+  const url = new URL(wsUrl);
+  url.protocol = url.protocol === 'wss:' ? 'https:' : 'http:';
+  url.pathname = url.pathname.replace(/\/ws\/?$/, '');
+  return url.toString().replace(/\/+$/, '');
+}
+
+/** Asks the server for a room's view-only token. */
+export async function fetchViewToken(
+  wsUrl: string,
+  room: string,
+  fetchFn: typeof fetch = (...args) => fetch(...args),
+): Promise<string> {
+  const res = await fetchFn(`${httpBaseFromWs(wsUrl)}/api/rooms/${encodeURIComponent(room)}/view-link`);
+  if (!res.ok) throw new Error(`view link request failed (${res.status})`);
+  const body = (await res.json()) as { token?: unknown };
+  if (typeof body.token !== 'string' || !VIEW_TOKEN_RE.test(body.token)) throw new Error('bad view link response');
+  return body.token;
+}
+
+export function connect(serverUrl: string, access: BoardAccess, identity: UserIdentity): Connection {
   const doc = new Y.Doc();
   const board = new Board(doc);
+  const readOnly = access.mode === 'view';
   // Attach local persistence first, so cached state is applied as soon as
   // IndexedDB answers and is part of what the provider syncs to the server.
-  const local = offlineEnabled() ? new IndexeddbPersistence(localDbName(room), doc) : null;
-  const provider = new WebsocketProvider(serverUrl, room, doc, { maxBackoffTime: 5000 });
-  const initial: PresenceState = { user: identity, cursor: null, selection: [] };
+  // Viewers can't edit, so they keep no local copy.
+  const local =
+    access.mode === 'edit' && offlineEnabled() ? new IndexeddbPersistence(localDbName(access.room), doc) : null;
+  // The server routes `/ws/view/<token>` to the room behind the token, read-only.
+  const path = access.mode === 'edit' ? access.room : `view/${access.token}`;
+  const provider = new WebsocketProvider(serverUrl, path, doc, { maxBackoffTime: 5000 });
+  const initial: PresenceState = { user: identity, cursor: null, selection: [], ...(readOnly ? { viewer: true } : {}) };
   provider.awareness.setLocalState(initial);
 
   // Tell peers we left right away instead of waiting for the 30s timeout.
@@ -77,6 +124,7 @@ export function connect(serverUrl: string, room: string, identity: UserIdentity)
   window.addEventListener('pagehide', onUnload);
 
   return {
+    readOnly,
     doc,
     board,
     provider,

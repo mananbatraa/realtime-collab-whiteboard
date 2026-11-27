@@ -137,23 +137,39 @@ export class Board {
     this.doc.transact(fn, LOCAL_ORIGIN);
   }
 
+  private insert(shape: NewShape, id: string, z: number): void {
+    const m = new Y.Map<unknown>();
+    for (const [key, value] of Object.entries(shape)) {
+      if (key === 'points') {
+        const arr = new Y.Array<number>();
+        arr.push(value as number[]);
+        m.set('points', arr);
+      } else {
+        m.set(key, value);
+      }
+    }
+    m.set('z', z);
+    this.shapes.set(id, m);
+  }
+
   /** Adds a shape on top of the stack and returns its id. */
   addShape(shape: NewShape, id: string = newId()): string {
-    this.transact(() => {
-      const m = new Y.Map<unknown>();
-      for (const [key, value] of Object.entries(shape)) {
-        if (key === 'points') {
-          const arr = new Y.Array<number>();
-          arr.push(value as number[]);
-          m.set('points', arr);
-        } else {
-          m.set(key, value);
-        }
-      }
-      m.set('z', this.topZ() + 1);
-      this.shapes.set(id, m);
-    });
+    this.transact(() => this.insert(shape, id, this.topZ() + 1));
     return id;
+  }
+
+  /**
+   * Adds several shapes on top of the stack in one transaction, keeping their
+   * order (first = lowest). Used by paste; returns the new ids.
+   */
+  addShapes(shapes: readonly NewShape[]): string[] {
+    const ids = shapes.map(() => newId());
+    if (shapes.length === 0) return ids;
+    this.transact(() => {
+      let z = this.topZ();
+      shapes.forEach((shape, i) => this.insert(shape, ids[i]!, ++z));
+    });
+    return ids;
   }
 
   /** Sets fields on a shape; unknown ids are ignored (it may have been deleted by a peer). */

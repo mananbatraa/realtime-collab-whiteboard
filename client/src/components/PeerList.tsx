@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import type { UserIdentity } from '../collab/identity';
 import type { ConnectionStatus } from '../collab/connection';
 import type { Peer } from '../collab/presence';
@@ -10,8 +11,8 @@ interface PeerListProps {
   /** Whether edits are kept on this device (IndexedDB) while offline. */
   savesLocally?: boolean;
   onRename(name: string): void;
-  onCopyLink(): void;
-  copied: boolean;
+  /** Rendered after the name field (the share button). */
+  children?: ReactNode;
 }
 
 const initials = (name: string) =>
@@ -22,16 +23,7 @@ const initials = (name: string) =>
     .map((w) => w[0]!.toUpperCase())
     .join('');
 
-export function PeerList({
-  me,
-  peers,
-  status,
-  synced,
-  savesLocally = false,
-  onRename,
-  onCopyLink,
-  copied,
-}: PeerListProps) {
+export function PeerList({ me, peers, status, synced, savesLocally = false, onRename, children }: PeerListProps) {
   const label =
     status === 'connected' ? (synced ? 'Live' : 'Syncing…') : status === 'connecting' ? 'Connecting…' : 'Offline';
   const hint =
@@ -53,9 +45,9 @@ export function PeerList({
         {peers.map((p) => (
           <li
             key={p.clientId}
-            className="avatar"
+            className={p.viewer ? 'avatar avatar-viewer' : 'avatar'}
             style={{ background: p.user.color }}
-            title={p.user.name}
+            title={p.viewer ? `${p.user.name} (viewing)` : p.user.name}
             data-testid="peer-avatar"
           >
             {initials(p.user.name)}
@@ -76,9 +68,7 @@ export function PeerList({
           if (e.key === 'Enter') e.currentTarget.blur();
         }}
       />
-      <button type="button" className="text-button primary" onClick={onCopyLink}>
-        {copied ? 'Link copied' : 'Share'}
-      </button>
+      {children}
     </div>
   );
 }
