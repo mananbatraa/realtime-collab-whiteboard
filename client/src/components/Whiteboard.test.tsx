@@ -397,6 +397,104 @@ describe('Whiteboard resize handles', () => {
   });
 });
 
+describe('Whiteboard rotation and group handles', () => {
+  const filled = { stroke: '#000', fill: '#ccc', strokeWidth: 2 };
+  const click = (canvas: HTMLElement, x: number, y: number) => {
+    fireEvent.pointerDown(canvas, { button: 0, clientX: x, clientY: y });
+    fireEvent.pointerUp(canvas, { clientX: x, clientY: y });
+  };
+
+  it('rotates a single shape with its rotation handle as one undo step', () => {
+    const { board, canvas, drag, add } = setup();
+    const id = add({ type: 'rect', x: 0, y: 0, w: 50, h: 50, ...filled });
+    click(canvas, 25, 25);
+    expect(screen.getByTestId('rotate-handle')).toBeInTheDocument();
+    // The handle sits 24px above the top edge; sweep it a quarter turn round the centre.
+    fireEvent.pointerMove(canvas, { clientX: 25, clientY: -24 });
+    expect(canvas.style.cursor).toBe('grab');
+    drag([25, -24], [75, 25]);
+    const turned = board.getShape(id) as BoxShape;
+    expect(turned.rotation).toBeCloseTo(Math.PI / 2);
+    expect(turned).toMatchObject({ x: 0, y: 0, w: 50, h: 50 });
+    expect(document.querySelector(`[data-shape-id="${id}"]`)!.getAttribute('transform')).toBe('rotate(90 25 25)');
+    act(() => board.undo());
+    expect(board.getShape(id)).not.toHaveProperty('rotation');
+  });
+
+  it('snaps rotation to 15 degree steps while Shift is held', () => {
+    const { board, canvas, drag, add } = setup();
+    const id = add({ type: 'rect', x: 0, y: 0, w: 50, h: 50, ...filled });
+    click(canvas, 25, 25);
+    // About 40 degrees clockwise from straight up.
+    drag([25, -24], [25 + 49 * Math.sin(0.7), 25 - 49 * Math.cos(0.7)], { shiftKey: true });
+    expect((board.getShape(id) as BoxShape).rotation).toBeCloseTo((45 * Math.PI) / 180);
+  });
+
+  it('selects and resizes a rotated shape by its turned handles', () => {
+    const { board, canvas, drag, add } = setup();
+    const id = add({ type: 'rect', x: 0, y: 0, w: 100, h: 50, ...filled, rotation: Math.PI / 2 });
+    // Only inside the turned box.
+    click(canvas, 50, 70);
+    expect(screen.getAllByTestId('selection')).toHaveLength(1);
+    // The se corner is at (25, 75) on screen.
+    drag([25, 75], [25, 105]);
+    const resized = board.getShape(id) as BoxShape;
+    expect(resized.w).toBeCloseTo(130);
+    expect(resized.h).toBeCloseTo(50);
+    expect(resized.rotation).toBeCloseTo(Math.PI / 2);
+  });
+
+  it('gives lines endpoint handles but no rotation handle', () => {
+    const { canvas, add } = setup();
+    add({ type: 'line', x1: 0, y1: 0, x2: 100, y2: 0, ...filled });
+    click(canvas, 50, 0);
+    expect(screen.queryByTestId('rotate-handle')).toBeNull();
+  });
+
+  it('resizes a multi-selection as a group, in one undo step', () => {
+    const { board, canvas, drag, key, add } = setup();
+    const a = add({ type: 'rect', x: 0, y: 0, w: 50, h: 50, ...filled });
+    const b = add({ type: 'rect', x: 100, y: 0, w: 50, h: 50, ...filled });
+    key('a', { ctrlKey: true });
+    expect(screen.getByTestId('group-selection')).toBeInTheDocument();
+    expect(screen.getAllByTestId(/^group-handle-/)).toHaveLength(4);
+    expect(screen.getByTestId('group-rotate-handle')).toBeInTheDocument();
+    fireEvent.pointerMove(canvas, { clientX: 150, clientY: 50 });
+    expect(canvas.style.cursor).toBe('nwse-resize');
+    drag([150, 50], [300, 100]);
+    expect(board.getShape(a)).toMatchObject({ x: 0, y: 0, w: 100, h: 100 });
+    expect(board.getShape(b)).toMatchObject({ x: 200, y: 0, w: 100, h: 100 });
+    act(() => board.undo());
+    expect(board.getShape(b)).toMatchObject({ x: 100, w: 50 });
+  });
+
+  it('rotates a multi-selection around its centre', () => {
+    const { board, drag, key, add } = setup();
+    const a = add({ type: 'rect', x: 0, y: 0, w: 50, h: 50, ...filled });
+    const l = add({ type: 'line', x1: 100, y1: 25, x2: 150, y2: 25, ...filled });
+    key('a', { ctrlKey: true });
+    // Group centre (75, 25); rotation handle 24px above the top edge at y = 0.
+    drag([75, -24], [75, 74]);
+    const turned = board.getShape(a) as BoxShape;
+    expect(turned.rotation).toBeCloseTo(Math.PI);
+    expect(turned.x).toBeCloseTo(100);
+    const line = board.getShape(l) as LineShape;
+    expect(line.x1).toBeCloseTo(50);
+    expect(line.x2).toBeCloseTo(0);
+    // The group frame is back to fitting the shapes once the drag ends.
+    expect(screen.getByTestId('group-selection').closest('g')!.getAttribute('transform')).toBeNull();
+  });
+
+  it('hides group handles with another tool', () => {
+    const { key, add } = setup();
+    add({ type: 'rect', x: 0, y: 0, w: 50, h: 50, ...filled });
+    add({ type: 'rect', x: 100, y: 0, w: 50, h: 50, ...filled });
+    key('a', { ctrlKey: true });
+    key('r');
+    expect(screen.queryByTestId('group-selection')).toBeNull();
+  });
+});
+
 describe('Whiteboard export', () => {
   afterEach(() => vi.restoreAllMocks());
 

@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useReducer,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -8,9 +9,31 @@ import {
 import type { Board } from '../board/board';
 import { panBy, screenToWorld, zoomAt, type Camera } from '../board/camera';
 import { isDragTool, MIN_DRAG_PX, shapeFromDrag, type DragTool } from '../board/draft';
-import { normalizeRect, shapeAt, shapeBounds, shapesInMarquee } from '../board/geometry';
-import { cursorFor, handleAt, handlesFor, resizeShape, type Handle } from '../board/resize';
-import type { Point, Shape, ShapeStyle, TextShape, Tool } from '../board/types';
+import {
+  boundsCenter,
+  localBounds,
+  normalizeRect,
+  rotationOf,
+  rotationTransform,
+  shapeAt,
+  shapesInMarquee,
+} from '../board/geometry';
+import {
+  closestHandle,
+  cursorFor,
+  groupBounds,
+  groupHandles,
+  handlesFor,
+  isCorner,
+  resizeGroup,
+  resizeShape,
+  rotateShapes,
+  rotationDelta,
+  type CornerHandle,
+  type Handle,
+  type HandlePosition,
+} from '../board/resize';
+import type { Bounds, Point, Shape, ShapeStyle, TextShape, Tool } from '../board/types';
 import type { Peer } from '../collab/presence';
 import { Cursors } from './Cursors';
 import { ShapeView } from './ShapeView';
@@ -22,6 +45,18 @@ type Gesture =
   | { kind: 'freehand'; id: string }
   | { kind: 'move'; ids: string[]; last: Point; moved: boolean }
   | { kind: 'resize'; id: string; handle: Handle; original: Shape }
+  | { kind: 'group-resize'; handle: CornerHandle; originals: Shape[] }
+  | {
+      kind: 'rotate';
+      originals: Shape[];
+      pivot: Point;
+      start: Point;
+      /** Rotation of the single shape being turned (0 for a group): Shift snaps the result. */
+      base: number;
+      /** Group bounds at the start, drawn turned by `delta` while dragging. */
+      frame: Bounds | null;
+      delta: number;
+    }
   | { kind: 'marquee'; start: Point; additive: boolean; base: Set<string> }
   | { kind: 'erase' };
 
@@ -53,6 +88,13 @@ const SELECTION_PAD = 4;
 /** Resize handle size and grab radius, in screen pixels. */
 const HANDLE_PX = 8;
 const HANDLE_GRAB_PX = 9;
+/** How far the rotation handle sits above the top edge, in screen pixels. */
+const ROTATE_OFFSET_PX = 24;
+
+/** What the selection's handles act on: one shape, or the whole multi-selection. */
+type HandleTarget =
+  | { kind: 'single'; shape: Shape; handles: HandlePosition[] }
+  | { kind: 'group'; shapes: Shape[]; bounds: Bounds; handles: HandlePosition[] };
 
 export function Canvas({
   board,
@@ -80,6 +122,9 @@ export function Canvas({
   };
   const [spaceHeld, setSpaceHeld] = useState(false);
   const [hoverHandle, setHoverHandle] = useState<Handle | null>(null);
+  // The gesture lives in a ref; some of what it draws (a turning group
+  // frame) has to be redrawn when it ends even if the board didn't change.
+  const [, rerender] = useReducer((n: number) => n + 1, 0);
   const cameraRef = useRef(camera);
   cameraRef.current = camera;
 
@@ -125,12 +170,23 @@ export function Canvas({
   const worldPoint = (e: { clientX: number; clientY: number }) => screenToWorld(camera, screenPoint(e));
   const tolerance = 6 / camera.zoom;
 
-  /** The one selected shape, when exactly one is selected: only it gets resize handles. */
-  const resizable = (): Shape | null => {
-    if (readOnly || tool !== 'select' || selection.size !== 1) return null;
-    const [id] = selection;
-    return board.getShape(id!) ?? null;
+  const rotateOffset = ROTATE_OFFSET_PX / camera.zoom;
+
+  /** The handles on offer: a single shape's own, or a box around a multi-selection. */
+  const handleTarget = (): HandleTarget | null => {
+    if (readOnly || tool !== 'select' || selection.size === 0) return null;
+    const picked = board.getShapes().filter((s) => selection.has(s.id));
+    if (picked.length === 1) {
+      const shape = picked[0]!;
+      return { kind: 'single', shape, handles: handlesFor(shape, rotateOffset) };
+    }
+    const bounds = groupBounds(picked);
+    if (!bounds) return null;
+    return { kind: 'group', shapes: picked, bounds, handles: groupHandles(bounds, rotateOffset) };
   };
+
+  const handleUnder = (target: HandleTarget | null, p: Point): Handle | null =>
+    target ? closestHandle(target.handles, p, HANDLE_GRAB_PX / camera.zoom) : null;
 
   const eraseAt = (p: Point) => {
     const hit = shapeAt(board.getShapes(), p, tolerance);
@@ -207,11 +263,26 @@ export function Canvas({
         return;
       }
       case 'select': {
-        const target = resizable();
-        const handle = target && handleAt(target, p, HANDLE_GRAB_PX / camera.zoom);
+        const target = handleTarget();
+        const handle = handleUnder(target, p);
         if (target && handle) {
           board.checkpoint();
-          gesture.current = { kind: 'resize', id: target.id, handle, original: target };
+          if (handle === 'rotate') {
+            const single = target.kind === 'single';
+            gesture.current = {
+              kind: 'rotate',
+              originals: single ? [target.shape] : target.shapes,
+              pivot: single ? boundsCenter(localBounds(target.shape)) : boundsCenter(target.bounds),
+              start: p,
+              base: single ? rotationOf(target.shape) : 0,
+              frame: single ? null : target.bounds,
+              delta: 0,
+            };
+          } else if (target.kind === 'single') {
+            gesture.current = { kind: 'resize', id: target.shape.id, handle, original: target.shape };
+          } else if (isCorner(handle)) {
+            gesture.current = { kind: 'group-resize', handle, originals: target.shapes };
+          }
           return;
         }
         const hit = shapeAt(board.getShapes(), p, tolerance);
@@ -282,6 +353,15 @@ export function Canvas({
         board.resizeShape(g.id, resizeShape(g.original, g.handle, p, e.shiftKey));
         return;
       }
+      case 'group-resize': {
+        board.applyPatches(resizeGroup(g.originals, g.handle, p, e.shiftKey));
+        return;
+      }
+      case 'rotate': {
+        g.delta = rotationDelta(g.pivot, g.start, p, g.base, e.shiftKey);
+        board.applyPatches(rotateShapes(g.originals, g.pivot, g.delta));
+        return;
+      }
       case 'marquee': {
         setMarquee({ a: g.start, b: p });
         const inside = shapesInMarquee(board.getShapes(), g.start, p).map((s) => s.id);
@@ -292,8 +372,7 @@ export function Canvas({
         eraseAt(p);
         return;
       case 'none': {
-        const target = resizable();
-        const handle = target ? handleAt(target, p, HANDLE_GRAB_PX / camera.zoom) : null;
+        const handle = handleUnder(handleTarget(), p);
         if (handle !== hoverHandle) setHoverHandle(handle);
         return;
       }
@@ -312,8 +391,13 @@ export function Canvas({
         board.simplifyStroke(g.id);
         board.checkpoint();
         break;
+      case 'rotate':
+        board.checkpoint();
+        rerender();
+        break;
       case 'move':
       case 'resize':
+      case 'group-resize':
       case 'erase':
         board.checkpoint();
         break;
@@ -334,21 +418,29 @@ export function Canvas({
   };
 
   const selected = shapes.filter((s) => selection.has(s.id));
+  const editingId = textEdit?.id;
   const peerSelections = peers.flatMap((peer) =>
     shapes.filter((s) => peer.selection.includes(s.id)).map((s) => ({ peer, shape: s })),
   );
-  const activeHandle = gesture.current.kind === 'resize' ? gesture.current.handle : hoverHandle;
+  const g = gesture.current;
+  const activeHandle =
+    g.kind === 'resize' || g.kind === 'group-resize' ? g.handle : g.kind === 'rotate' ? 'rotate' : hoverHandle;
+  const showHandles =
+    !readOnly && tool === 'select' && selected.length > 0 && !selected.some((s) => s.id === editingId);
+  const single = selected.length === 1 ? selected[0]! : null;
+  const group = selected.length > 1 ? groupBounds(selected) : null;
   const cursorStyle =
     tool === 'hand' || spaceHeld
       ? 'grab'
       : tool === 'select'
-        ? activeHandle && selected.length === 1
-          ? cursorFor(activeHandle)
-          : 'default'
+        ? g.kind === 'rotate'
+          ? 'grabbing'
+          : activeHandle && showHandles
+            ? cursorFor(activeHandle, single ? rotationOf(single) : 0)
+            : 'default'
         : tool === 'text'
           ? 'text'
           : 'crosshair';
-  const editingId = textEdit?.id;
 
   return (
     <div
@@ -391,8 +483,16 @@ export function Canvas({
           {selected.map((s) => (
             <SelectionBox key={s.id} shape={s} color="var(--accent)" zoom={camera.zoom} />
           ))}
-          {!readOnly && tool === 'select' && selected.length === 1 && editingId !== selected[0]!.id && (
-            <ResizeHandles shape={selected[0]!} zoom={camera.zoom} />
+          {showHandles && single && (
+            <Handles handles={handlesFor(single, rotateOffset)} zoom={camera.zoom} testPrefix="resize-handle" />
+          )}
+          {showHandles && group && (
+            <GroupFrame
+              bounds={g.kind === 'rotate' && g.frame ? g.frame : group}
+              turn={g.kind === 'rotate' && g.frame ? g.delta : 0}
+              zoom={camera.zoom}
+              rotateOffset={rotateOffset}
+            />
           )}
           {marquee && (
             <rect
@@ -431,10 +531,12 @@ function SelectionBox({
   zoom: number;
   dashed?: boolean;
 }) {
-  const b = shapeBounds(shape);
+  // Drawn in the shape's own frame, turned with it.
+  const b = localBounds(shape);
   const pad = SELECTION_PAD / zoom;
   return (
     <rect
+      transform={rotationTransform(shape)}
       x={b.minX - pad}
       y={b.minY - pad}
       width={b.maxX - b.minX + pad * 2}
@@ -449,23 +551,73 @@ function SelectionBox({
   );
 }
 
-function ResizeHandles({ shape, zoom }: { shape: Shape; zoom: number }) {
+function Handles({ handles, zoom, testPrefix }: { handles: HandlePosition[]; zoom: number; testPrefix: string }) {
   const size = HANDLE_PX / zoom;
   return (
     <g pointerEvents="none">
-      {handlesFor(shape).map(({ handle, point }) => (
-        <rect
-          key={handle}
-          className="resize-handle"
-          x={point.x - size / 2}
-          y={point.y - size / 2}
-          width={size}
-          height={size}
-          rx={handle === 'start' || handle === 'end' ? size / 2 : 1.5 / zoom}
-          strokeWidth={1.5 / zoom}
-          data-testid={`resize-handle-${handle}`}
-        />
-      ))}
+      {handles.map(({ handle, point }) =>
+        handle === 'rotate' ? (
+          <circle
+            key={handle}
+            className="rotate-handle"
+            cx={point.x}
+            cy={point.y}
+            r={size / 2 + 1 / zoom}
+            strokeWidth={1.5 / zoom}
+            data-testid={testPrefix === 'resize-handle' ? 'rotate-handle' : 'group-rotate-handle'}
+          />
+        ) : (
+          <rect
+            key={handle}
+            className="resize-handle"
+            x={point.x - size / 2}
+            y={point.y - size / 2}
+            width={size}
+            height={size}
+            rx={handle === 'start' || handle === 'end' ? size / 2 : 1.5 / zoom}
+            strokeWidth={1.5 / zoom}
+            data-testid={`${testPrefix}-${handle}`}
+          />
+        ),
+      )}
+    </g>
+  );
+}
+
+/**
+ * The box around a multi-selection with its handles. While the group is
+ * being rotated, the box from the start of the drag turns with it instead of
+ * re-fitting every frame.
+ */
+function GroupFrame({
+  bounds,
+  turn,
+  zoom,
+  rotateOffset,
+}: {
+  bounds: Bounds;
+  turn: number;
+  zoom: number;
+  rotateOffset: number;
+}) {
+  const pad = SELECTION_PAD / zoom;
+  const c = boundsCenter(bounds);
+  const transform = turn ? `rotate(${(turn * 180) / Math.PI} ${c.x} ${c.y})` : undefined;
+  return (
+    <g transform={transform}>
+      <rect
+        x={bounds.minX - pad}
+        y={bounds.minY - pad}
+        width={bounds.maxX - bounds.minX + pad * 2}
+        height={bounds.maxY - bounds.minY + pad * 2}
+        fill="none"
+        stroke="var(--accent)"
+        strokeWidth={1 / zoom}
+        strokeDasharray={`${6 / zoom} ${4 / zoom}`}
+        pointerEvents="none"
+        data-testid="group-selection"
+      />
+      <Handles handles={groupHandles(bounds, rotateOffset)} zoom={zoom} testPrefix="group-handle" />
     </g>
   );
 }

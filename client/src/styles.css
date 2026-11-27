@@ -75,9 +75,14 @@ button {
   stroke: var(--accent);
 }
 
-.resize-handle {
+.resize-handle,
+.rotate-handle {
   fill: var(--panel);
   stroke: var(--accent);
+}
+
+.rotate-handle {
+  fill: var(--accent-soft);
 }
 
 .topbar {

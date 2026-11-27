@@ -1,9 +1,10 @@
 import { memo } from 'react';
-import { arrowHead, freehandPath } from '../board/geometry';
+import { arrowHead, freehandPath, rotationTransform } from '../board/geometry';
 import type { Shape } from '../board/types';
 
 /** Renders one shape as SVG. Memoized: shapes are re-created only when they change. */
 export const ShapeView = memo(function ShapeView({ shape }: { shape: Shape }) {
+  const rotate = rotationTransform(shape);
   const common = {
     stroke: shape.stroke,
     strokeWidth: shape.strokeWidth,
@@ -13,12 +14,13 @@ export const ShapeView = memo(function ShapeView({ shape }: { shape: Shape }) {
     'data-shape-id': shape.id,
     'data-shape-type': shape.type,
   };
+  const turned = { ...common, transform: rotate };
   switch (shape.type) {
     case 'rect':
-      return <rect x={shape.x} y={shape.y} width={shape.w} height={shape.h} rx={4} {...common} />;
+      return <rect x={shape.x} y={shape.y} width={shape.w} height={shape.h} rx={4} {...turned} />;
     case 'ellipse':
       return (
-        <ellipse cx={shape.x + shape.w / 2} cy={shape.y + shape.h / 2} rx={shape.w / 2} ry={shape.h / 2} {...common} />
+        <ellipse cx={shape.x + shape.w / 2} cy={shape.y + shape.h / 2} rx={shape.w / 2} ry={shape.h / 2} {...turned} />
       );
     case 'line':
       return <line x1={shape.x1} y1={shape.y1} x2={shape.x2} y2={shape.y2} {...common} />;
@@ -33,7 +35,12 @@ export const ShapeView = memo(function ShapeView({ shape }: { shape: Shape }) {
     }
     case 'freehand':
       return (
-        <path d={freehandPath(shape.points)} transform={`translate(${shape.x} ${shape.y})`} {...common} fill="none" />
+        <path
+          d={freehandPath(shape.points)}
+          {...common}
+          transform={`${rotate ? `${rotate} ` : ''}translate(${shape.x} ${shape.y})`}
+          fill="none"
+        />
       );
     case 'text':
       return (
@@ -45,6 +52,7 @@ export const ShapeView = memo(function ShapeView({ shape }: { shape: Shape }) {
           dominantBaseline="hanging"
           fontFamily="ui-sans-serif, system-ui, sans-serif"
           style={{ whiteSpace: 'pre', userSelect: 'none' }}
+          transform={rotate}
           data-shape-id={shape.id}
           data-shape-type="text"
         >
