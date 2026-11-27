@@ -2,6 +2,28 @@
 
 Handoff notes between build runs. Newest first.
 
+## 2026-11-26, 10:40 PM run (run 3 of the Nov 26-27 slot)
+
+**Done**
+
+- Read-only share links, enforced by the server (`server/src/share.ts`, `room.ts`, `server.ts`): `GET /api/rooms/<room>/view-link` returns a token that is the room name encrypted with AES-256-GCM (HKDF key from `SHARE_SECRET`, synthetic IV so each room has one stable link). `/ws/view/<token>` connections get the doc and presence; their document updates are dropped and counted (`whiteboard_readonly_updates_dropped_total`). Forged tokens get 403. Also fixed: broken percent-encoding in a room path now returns 400 instead of throwing.
+- Client view-only mode (`?view=<token>`): select/pan only, no style panel or undo, no IndexedDB copy, "View only" badge, viewers shown as "(viewing)" in the people list. New `ShareMenu`: copy edit link or view-only link (token prefetched). Vite dev proxy forwards `/api`.
+- Copy/cut/paste via native clipboard events (`client/src/board/clipboard.ts`): versioned JSON, strict validation and caps, paste centred at the pointer (or offset), one undo step via `Board.addShapes`. Arrow keys nudge (Shift = 10), a held key is one undo step.
+- README, `.env.example`, docker-compose updated (`SHARE_SECRET`).
+
+**Test status:** all passing locally.
+
+- server vitest: 79 (was 58)
+- client vitest: 178 (was 133)
+- Playwright e2e: 14 (was 11): view link copied from the menu, viewer watches live and can't edit, a raw y-websocket client writing over the view socket reaches nobody (verified this test fails with enforcement switched off), forged link, cross-board copy/paste through the real clipboard, nudge, cut + undo
+- lint, prettier, `tsc --noEmit` (both workspaces): clean
+
+**Next steps (Nov 27 runs)**
+
+1. Room history: periodic Yjs snapshots with a "restore version" panel.
+2. Rotation handle, and resizing a multi-selection as a group.
+3. Final polish pass on the last run (Nov 27 10:40 PM): refresh the screenshot, confirm CI green, report ALL TESTS PASSING / TESTS FAILING.
+
 ## 2026-11-26, 4:40 PM run (run 2 of the Nov 26-27 slot)
 
 **Done**

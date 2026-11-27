@@ -20,7 +20,8 @@ The client is **React + TypeScript**. Sync is built on **[Yjs](https://yjs.dev) 
 - **Offline first:** each board is also kept in the browser's IndexedDB. A board you've visited renders before the server answers, and edits made with no connection survive a reload and sync when you're back online.
 - **Infinite canvas:** pan with the hand tool, space+drag, the middle mouse button or the scroll wheel. Zoom with Ctrl/⌘+wheel or a trackpad pinch, and zoom to fit with Shift+1.
 - **Persistence:** rooms are written to disk as Yjs snapshots, so a board survives a server restart. Clients reconnect and resync on their own.
-- **Shareable rooms:** opening `/` creates a random room and puts it in the URL. Click **Share** to copy the link.
+- **Shareable rooms and view-only links:** opening `/` creates a random room and puts it in the URL. **Share** copies either the edit link or a **view-only link**. Viewers watch live (and appear in the people list as watching), can select, pan, zoom, export and copy, but can't change anything. The server enforces this, not just the UI.
+- **Copy and paste:** `Ctrl/⌘ C`, `X` and `V` move shapes through the system clipboard as JSON, so they paste between boards, tabs and browsers. A paste lands under the pointer and becomes the selection. Arrow keys nudge the selection (Shift for 10 units).
 - **Operations:** `/healthz`, Prometheus `/metrics`, structured JSON logs, an origin allowlist, per-room connection caps, message size limits and heartbeats. There's a Docker image and a docker-compose file.
 
 ## Architecture
@@ -39,7 +40,8 @@ flowchart LR
     PB[WebsocketProvider] <--> DB[(Y.Doc)]
   end
   subgraph Node server
-    WS[HTTP + WebSocket<br/>/ws/:room] --> RM[RoomManager<br/>load · evict]
+    WS[HTTP + WebSocket<br/>/ws/:room · /ws/view/:token] --> RM[RoomManager<br/>load · evict]
+    WS --> SH[ShareTokens<br/>AES-GCM view tokens]
     RM --> R[Room<br/>Y.Doc + Awareness<br/>relay + merge]
     R -- debounced snapshot --> FS[(data/&lt;room&gt;.ybin)]
     WS --> ST[Static client<br/>/healthz · /metrics]
@@ -71,13 +73,14 @@ sequenceDiagram
 server/            Node + TypeScript sync server (ws, yjs, y-protocols)
   src/room.ts        one Y.Doc + awareness per room, protocol handling, debounced persistence
   src/rooms.ts       load-once / evict-when-empty room lifecycle
-  src/server.ts      HTTP + WebSocket upgrade policy (room names, origins, capacity), heartbeats
+  src/server.ts      HTTP + WebSocket upgrade policy (room names, origins, capacity, view links), heartbeats
+  src/share.ts       encrypted, stable view-only tokens
   src/persistence.ts atomic file snapshots / in-memory store
   bench/latency.ts   sync latency benchmark
 client/            React + TypeScript (Vite)
-  src/board/         document model (Board), geometry, hit-testing, camera, drag drafts
+  src/board/         document model (Board), geometry, hit-testing, camera, drag drafts, clipboard
   src/collab/        connection, presence (awareness), identity
-  src/components/    Canvas, Toolbar, StylePanel, PeerList, Cursors, Whiteboard
+  src/components/    Canvas, Toolbar, StylePanel, PeerList, ShareMenu, Cursors, Whiteboard
 e2e/               Playwright multi-user tests against the production build
 ```
 
@@ -121,6 +124,7 @@ All server settings are environment variables. They're listed with their default
 | `HEARTBEAT_MS`                                | `30000`            | Ping interval; a client that misses a pong is dropped                  |
 | `STATIC_DIR`                                  | unset              | Serve the built client (SPA fallback, immutable caching for `/assets`) |
 | `LOG_LEVEL`                                   | `info`             | `debug` · `info` · `warn` · `error` · `silent`                         |
+| `SHARE_SECRET`                                | random per process | Key for view-only links (16+ chars). Set it so links survive restarts  |
 
 On the client, `VITE_WS_URL` overrides the sync server URL at build time. By default the client uses same-origin `/ws`, over `wss` on https. `VITE_OFFLINE=false` turns off the IndexedDB copy of each board.
 
@@ -136,6 +140,8 @@ On the client, `VITE_WS_URL` overrides the sync server URL at build time. By def
 - **Resizing is computed from the shape at drag start, not incrementally.** Every pointer move maps the original shape through the drag, so a long resize can't drift, and only geometry fields are written: if a peer recolours or retypes the shape mid-drag, that edit survives. A pen stroke's origin and its points change in one transaction, so peers never render a half-scaled stroke.
 - **Offline support is just another Yjs provider.** `y-indexeddb` stores the same CRDT updates the server sees. On reconnect, the WebSocket provider's sync step exchanges state vectors, so the server receives exactly the updates it missed, and edits other people made meanwhile merge in without conflict.
 - **Exports are rebuilt from the document, not screenshotted.** The SVG serializer renders shapes from the model, crops to their painted bounds (stroke widths and arrow heads included), escapes text and lets only plain colour values through, since all of that data can come from other people. PNG rasterises the same SVG on a canvas.
+- **View-only links hide the room name and are enforced by the server.** Whoever knows a room's name can edit it, so a view link can't contain it. A view token is the room name encrypted with AES-256-GCM under a key derived (HKDF) from `SHARE_SECRET`. The IV is an HMAC of the room name (a synthetic IV, as in AES-SIV), so a room always has the same link and IVs only repeat for identical plaintext. Forged or tampered tokens fail authentication and get `403`. On a view connection the server still answers sync step 1, so the viewer receives the document and live updates, but drops every update the viewer sends (and counts them in `whiteboard_readonly_updates_dropped_total`). It drops rather than disconnects because a stock `y-websocket` client always sends its own state once. An e2e test drives a modified client that writes anyway and checks that nobody sees the change. Rotating `SHARE_SECRET` revokes every view link.
+- **Clipboard data is treated like a peer's data.** Copy writes plain-text JSON with a `kind` and `version` marker, so a paste from anywhere else is ignored as ordinary text. Pasted shapes are validated field by field, unknown fields are dropped, coordinates, text and point counts are capped, and one paste can add at most 2,000 shapes, all in one transaction and one undo step.
 - **Presence is ephemeral.** Cursors, selections and names go over Yjs _awareness_, not the document, so they're never persisted or undone. Cursor updates are throttled to 25 Hz. When a socket drops, the server removes the presence it relayed for that socket, so ghost cursors vanish immediately.
 
 ## Testing
@@ -146,11 +152,11 @@ npm run build && npm run test:e2e    # Playwright, multi-user, against the produ
 npm run lint && npm run typecheck && npm run format:check
 ```
 
-| Suite                               | Tests | What it covers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| ----------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `server` (vitest)                   | 58    | Config, persistence (atomic writes), room protocol handling, debounce/max-wait scheduling, write-failure retry, load-once/evict races. Real `y-websocket` clients against a live server: sync, late joiners, room isolation, **8 clients writing concurrently converge to identical state**, presence add/remove on hard disconnect, restart from disk, origin allowlist, capacity, malformed and oversized frames, `/healthz`, `/metrics`, static serving and path traversal                                                                                                                                            |
-| `client` (vitest + Testing Library) | 133   | Geometry and hit-testing, RDP simplification, camera math, drag drafts, resize maths for every shape type (anchors, flips, aspect lock, minimum size), SVG export (cropping, z order, text escaping, colour sanitising). The Board model: per-user undo across two linked docs, concurrent field merges, deterministic z-order, malformed peer data. Identity, presence, throttle, offline settings. Whiteboard UI: every tool, selection, marquee, move, resize handles, restyle, duplicate, reorder, eraser, text editing, export menu, keyboard shortcuts, pan/zoom, remote cursors and selections, connection status |
-| `e2e` (Playwright)                  | 11    | Two or three real browsers per test: live sync of every shape type, move and delete, resize by handle, per-user undo, cursors, names, selections and leave, late joiner and reload, room isolation, fresh-room URL, PNG and SVG downloads (checks the PNG header and size), **edits made offline that survive a reload and reach the other person on reconnect**, and **a server restart (SIGTERM) where the open tab reconnects by itself and a new visitor gets the board from disk**                                                                                                                                  |
+| Suite                               | Tests | What it covers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ----------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `server` (vitest)                   | 79    | View tokens (round trip, stable per room, room name not visible, every flipped bit rejected, wrong key rejected), read-only sync (viewer gets the doc, its updates are dropped and counted, connection stays open, forged tokens `403`, links survive a restart with the same secret). Config, persistence (atomic writes), room protocol handling, debounce/max-wait scheduling, write-failure retry, load-once/evict races. Real `y-websocket` clients against a live server: sync, late joiners, room isolation, **8 clients writing concurrently converge to identical state**, presence add/remove on hard disconnect, restart from disk, origin allowlist, capacity, malformed and oversized frames, `/healthz`, `/metrics`, static serving and path traversal                                                                                         |
+| `client` (vitest + Testing Library) | 178   | Clipboard (serialize/parse round trip for every shape type, validation of malicious input, caps, placement at the pointer), view-link helpers, share menu, view-only UI (no edit path works), copy/cut/paste and arrow-key nudging. Geometry and hit-testing, RDP simplification, camera math, drag drafts, resize maths for every shape type (anchors, flips, aspect lock, minimum size), SVG export (cropping, z order, text escaping, colour sanitising). The Board model: per-user undo across two linked docs, concurrent field merges, deterministic z-order, malformed peer data. Identity, presence, throttle, offline settings. Whiteboard UI: every tool, selection, marquee, move, resize handles, restyle, duplicate, reorder, eraser, text editing, export menu, keyboard shortcuts, pan/zoom, remote cursors and selections, connection status |
+| `e2e` (Playwright)                  | 14    | Two or three real browsers per test: **a viewer opens the copied view-only link, watches live and can't edit, and a modified client writing over the view socket reaches nobody**, a forged view link, copy and paste between two boards through the real clipboard plus nudging and cut/undo, live sync of every shape type, move and delete, resize by handle, per-user undo, cursors, names, selections and leave, late joiner and reload, room isolation, fresh-room URL, PNG and SVG downloads (checks the PNG header and size), **edits made offline that survive a reload and reach the other person on reconnect**, and **a server restart (SIGTERM) where the open tab reconnects by itself and a new visitor gets the board from disk**                                                                                                            |
 
 CI (GitHub Actions) runs lint, format, type-check, unit tests and build, then the Playwright suite, then builds the Docker image and probes `/healthz`, `/`, `/metrics` and a WebSocket upgrade.
 
@@ -177,6 +183,7 @@ These numbers isolate server and CRDT overhead. Over a real network, round-trip 
 | `P`                | Pen                              | `Ctrl/⌘ D`                 | Duplicate        |
 | `T`                | Text (double-click text to edit) | `Delete` / `Backspace`     | Delete selection |
 | `E`                | Eraser                           | `Shift 1`                  | Zoom to fit      |
+| Arrow keys         | Nudge selection (Shift: 10)      | `Ctrl/⌘ C` `X` `V`         | Copy, cut, paste |
 
 ## License
 

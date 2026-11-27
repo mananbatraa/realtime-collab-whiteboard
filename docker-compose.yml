@@ -11,6 +11,8 @@ services:
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
       MAX_CONNECTIONS_PER_ROOM: ${MAX_CONNECTIONS_PER_ROOM:-50}
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      # Set to keep view-only links valid across restarts (16+ characters).
+      SHARE_SECRET: ${SHARE_SECRET:-}
     volumes:
       - whiteboard-data:/data
     restart: unless-stopped
