@@ -2,6 +2,29 @@
 
 Handoff notes between build runs. Newest first.
 
+## 2026-11-27, 10:40 PM run (run 6, last run of the Nov 26-27 slot)
+
+Final polish pass. The slot is over after this run; no more scheduled work on this repo.
+
+**Done**
+
+- Rotated text is edited in place: double-clicking rotated text opens the editor turned by the same angle, about the same live centre the committed text uses (`client/src/components/Canvas.tsx`). This was the open item from the last run.
+- New README screenshot rendered from the real app: three people, a rotated note, a peer's selection and cursors, and the Version history panel previewing a saved version. `scripts/screenshot.mjs` regenerates it (ESLint now lints `scripts/` with Node globals).
+- README: feature note and e2e count.
+
+**Test status:** ALL TESTS PASSING locally.
+
+- server vitest: 112
+- client vitest: 243
+- Playwright e2e: 19 (was 18): editing rotated text opens a turned editor, the edit syncs and the rotation is kept
+- lint, prettier, `tsc --noEmit` (both workspaces): clean
+
+**Ideas if the project is picked up again**
+
+1. Snap and alignment guides while moving shapes.
+2. Sticky notes / text wrapping inside shapes.
+3. Auth-backed rooms (owner, invite list) on top of the view-only tokens.
+
 ## 2026-11-27, 4:40 PM run (run 5 of the Nov 26-27 slot)
 
 **Done**
