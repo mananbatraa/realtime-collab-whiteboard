@@ -65,4 +65,42 @@ test.describe('rotation and group transforms', () => {
     await alice.keyboard.press('Control+z');
     await expect(rects.nth(1)).toHaveAttribute('x', '500');
   });
+
+  test('editing rotated text opens the editor turned like the text', async ({ browser, baseURL }) => {
+    const room = uniqueRoom('rotate-text');
+    const alice = await openBoard(browser, room, baseURL);
+    const bob = await openBoard(browser, room, baseURL);
+
+    await alice.keyboard.press('t');
+    await alice.mouse.click(300, 300);
+    await alice.keyboard.type('Rotate me');
+    await alice.keyboard.press('Enter');
+    await alice.keyboard.press('v');
+    await alice.mouse.click(320, 310);
+    const handle = alice.getByTestId('rotate-handle');
+    await expect(handle).toBeVisible();
+
+    // Sweep the handle a quarter turn clockwise around the text's centre.
+    const box = (await alice.getByTestId('selection').boundingBox())!;
+    const hb = (await handle.boundingBox())!;
+    const cx = box.x + box.width / 2;
+    const cy = box.y + box.height / 2;
+    await alice.keyboard.down('Shift');
+    await drag(alice, [hb.x + hb.width / 2, hb.y + hb.height / 2], [cx + 150, cy]);
+    await alice.keyboard.up('Shift');
+    await expect(shapes(bob, 'text')).toHaveAttribute('transform', /^rotate\(90 /);
+
+    await alice.mouse.dblclick(cx, cy);
+    const editor = alice.getByRole('textbox', { name: 'Text' });
+    await expect(editor).toBeFocused();
+    await expect(editor).toHaveAttribute('style', /rotate\(1\.57\d*rad\)/);
+    // Turned a quarter, the one-line editor is taller than it is wide.
+    const eb = (await editor.boundingBox())!;
+    expect(eb.height).toBeGreaterThan(eb.width);
+
+    await alice.keyboard.type('!');
+    await alice.keyboard.press('Enter');
+    await expect(bob.locator('svg text')).toHaveText('Rotate me!');
+    await expect(shapes(bob, 'text')).toHaveAttribute('transform', /^rotate\(90 /);
+  });
 });

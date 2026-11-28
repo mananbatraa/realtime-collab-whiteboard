@@ -17,6 +17,7 @@ import {
   rotationTransform,
   shapeAt,
   shapesInMarquee,
+  textSize,
 } from '../board/geometry';
 import {
   closestHandle,
@@ -66,6 +67,8 @@ interface TextEdit {
   x: number;
   y: number;
   value: string;
+  /** Rotation of the text being edited (radians), so the editor sits where the text is drawn. */
+  rotation?: number;
 }
 
 export interface CanvasProps {
@@ -413,7 +416,7 @@ export function Canvas({
     if (readOnly || (tool !== 'select' && tool !== 'text')) return;
     const hit = shapeAt(board.getShapes(), worldPoint(e), tolerance);
     if (hit?.type === 'text') {
-      setTextEdit({ id: hit.id, x: hit.x, y: hit.y, value: hit.text });
+      setTextEdit({ id: hit.id, x: hit.x, y: hit.y, value: hit.text, rotation: rotationOf(hit) });
     }
   };
 
@@ -642,13 +645,24 @@ function TextEditor({ edit, camera, fontSize, color, onChange, onCommit, onCance
   }, []);
   const left = (edit.x - camera.x) * camera.zoom;
   const top = (edit.y - camera.y) * camera.zoom;
+  // Rotated text turns about the centre of its box (see geometry.ts), which
+  // moves as the text grows, so the editor is turned about the same live
+  // centre: what you type lines up with what is committed.
+  const turn = edit.rotation ?? 0;
+  const { w, h } = textSize(edit.value, fontSize);
+  const turned = turn
+    ? {
+        transform: `rotate(${turn}rad)`,
+        transformOrigin: `${(w / 2) * camera.zoom}px ${(h / 2) * camera.zoom}px`,
+      }
+    : null;
   return (
     <textarea
       className="text-editor"
       aria-label="Text"
       ref={ref}
       value={edit.value}
-      style={{ left, top, fontSize: fontSize * camera.zoom, color }}
+      style={{ left, top, fontSize: fontSize * camera.zoom, color, ...turned }}
       rows={Math.max(1, edit.value.split('\n').length)}
       onPointerDown={(e) => e.stopPropagation()}
       onChange={(e) => onChange(e.target.value)}
