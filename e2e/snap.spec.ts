@@ -1,0 +1,42 @@
+import { expect, test } from '@playwright/test';
+import { drag, openBoard, shapes, uniqueRoom } from './helpers';
+
+test.describe('snapping', () => {
+  test('a dragged shape snaps to its neighbour with a guide, and everyone sees it aligned', async ({
+    browser,
+    baseURL,
+  }) => {
+    const room = uniqueRoom('snap');
+    const alice = await openBoard(browser, room, baseURL);
+    const bob = await openBoard(browser, room, baseURL);
+
+    await alice.keyboard.press('r');
+    await drag(alice, [300, 300], [400, 360]);
+    await alice.keyboard.press('r');
+    // Narrower than the first, so only the left edges can line up.
+    await drag(alice, [600, 500], [660, 560]);
+    await alice.keyboard.press('v');
+
+    // Grab the second (unfilled) rectangle by its left edge and drag it so
+    // that edge would land at 303.
+    await alice.mouse.move(600, 530);
+    await alice.mouse.down();
+    await alice.mouse.move(303, 430, { steps: 10 });
+    const guide = alice.getByTestId('snap-guide');
+    await expect(guide).toHaveCount(1);
+    await expect(guide).toHaveAttribute('x1', '300');
+    await alice.mouse.up();
+    await expect(guide).toHaveCount(0);
+
+    const moved = shapes(bob, 'rect').nth(1);
+    await expect(moved).toHaveAttribute('x', '300');
+    await expect(moved).toHaveAttribute('y', '400');
+
+    // Holding Alt moves freely: no guide, no pull.
+    await alice.keyboard.down('Alt');
+    await drag(alice, [300, 430], [503, 430]);
+    await alice.keyboard.up('Alt');
+    await expect(moved).toHaveAttribute('x', '503');
+    await expect(alice.getByTestId('snap-guide')).toHaveCount(0);
+  });
+});

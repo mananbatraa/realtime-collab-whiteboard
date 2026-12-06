@@ -8,6 +8,7 @@
   --accent-soft: #e7ecff;
   --grid: #ced4da;
   --danger: #e03131;
+  --snap: #e64980;
   --shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
   font-family:
     ui-sans-serif,
@@ -30,6 +31,7 @@
     --accent: #748ffc;
     --accent-soft: #2c3363;
     --grid: #3a3c42;
+    --snap: #f06595;
     --shadow: 0 2px 10px rgba(0, 0, 0, 0.4);
   }
 }
@@ -67,6 +69,10 @@ button {
 
 .canvas-svg {
   display: block;
+}
+
+.snap-guide {
+  stroke: var(--snap);
 }
 
 .marquee {

@@ -171,6 +171,92 @@ describe('Whiteboard selection and editing', () => {
     expect(board.getShape(id)).toMatchObject({ x: 0, y: 0 });
   });
 
+  describe('snapping while moving', () => {
+    const press = (canvas: HTMLElement, x: number, y: number) =>
+      fireEvent.pointerDown(canvas, { button: 0, clientX: x, clientY: y, pointerId: 1 });
+    const moveTo = (canvas: HTMLElement, x: number, y: number, altKey = false) =>
+      fireEvent.pointerMove(canvas, { clientX: x, clientY: y, pointerId: 1, altKey });
+    const release = (canvas: HTMLElement) => fireEvent.pointerUp(canvas, { pointerId: 1 });
+
+    it('pulls the dragged shape onto a neighbour and shows a guide until release', () => {
+      const { board, canvas, add } = setup();
+      const id = add({ type: 'rect', x: 0, y: 0, w: 50, h: 50, ...filled });
+      add({ type: 'rect', x: 200, y: 300, w: 80, h: 40, ...filled });
+      press(canvas, 10, 10);
+      // Left edge would land at 197: three pixels from the neighbour's left edge.
+      moveTo(canvas, 207, 110);
+      expect(board.getShape(id)).toMatchObject({ x: 200, y: 100 });
+      const guides = screen.getAllByTestId('snap-guide');
+      expect(guides).toHaveLength(1);
+      expect(guides[0]).toHaveAttribute('x1', '200');
+      expect(guides[0]).toHaveAttribute('y2', '340');
+      // Out of range again: the shape follows the pointer and the guide goes.
+      moveTo(canvas, 350, 110);
+      expect(board.getShape(id)).toMatchObject({ x: 340, y: 100 });
+      expect(screen.queryAllByTestId('snap-guide')).toHaveLength(0);
+      moveTo(canvas, 209, 112);
+      expect(board.getShape(id)).toMatchObject({ x: 200, y: 102 });
+      release(canvas);
+      expect(screen.queryAllByTestId('snap-guide')).toHaveLength(0);
+      // Still one undo step for the whole drag.
+      act(() => board.undo());
+      expect(board.getShape(id)).toMatchObject({ x: 0, y: 0 });
+    });
+
+    it('aligns centres on both axes', () => {
+      const { board, canvas, add } = setup();
+      const id = add({ type: 'rect', x: 0, y: 0, w: 20, h: 20, ...filled });
+      add({ type: 'ellipse', x: 100, y: 100, w: 100, h: 100, ...filled });
+      press(canvas, 10, 10);
+      // Centre would land at (148, 152); the ellipse's centre is (150, 150).
+      moveTo(canvas, 148, 152);
+      expect(board.getShape(id)).toMatchObject({ x: 140, y: 140 });
+      expect(screen.getAllByTestId('snap-guide')).toHaveLength(2);
+      release(canvas);
+    });
+
+    it('moves a multi-selection by its combined bounds', () => {
+      const { board, canvas, drag, add } = setup();
+      const a = add({ type: 'rect', x: 0, y: 0, w: 20, h: 20, ...filled });
+      const b = add({ type: 'rect', x: 40, y: 0, w: 20, h: 20, ...filled });
+      add({ type: 'rect', x: 300, y: 400, w: 30, h: 30, ...filled });
+      drag([-10, -10], [70, 30]); // marquee both
+      press(canvas, 10, 10);
+      // The group's right edge (60) would land at 328; the neighbour's right edge is 330.
+      moveTo(canvas, 278, 10);
+      release(canvas);
+      expect(board.getShape(a)).toMatchObject({ x: 270, y: 0 });
+      expect(board.getShape(b)).toMatchObject({ x: 310, y: 0 });
+    });
+
+    it('holding Alt moves freely', () => {
+      const { board, canvas, add } = setup();
+      const id = add({ type: 'rect', x: 0, y: 0, w: 50, h: 50, ...filled });
+      add({ type: 'rect', x: 200, y: 300, w: 80, h: 40, ...filled });
+      press(canvas, 10, 10);
+      moveTo(canvas, 207, 110, true);
+      expect(board.getShape(id)).toMatchObject({ x: 197, y: 100 });
+      expect(screen.queryAllByTestId('snap-guide')).toHaveLength(0);
+      release(canvas);
+    });
+
+    it('snaps by screen pixels, so the reach shrinks when zoomed in', () => {
+      const { board, canvas, add } = setup();
+      const id = add({ type: 'rect', x: 0, y: 0, w: 50, h: 50, ...filled });
+      add({ type: 'rect', x: 200, y: 300, w: 80, h: 40, ...filled });
+      // Zoom in 2x about the origin (ctrl+wheel).
+      fireEvent.wheel(canvas, { deltaY: -100 * Math.LN2, ctrlKey: true, clientX: 0, clientY: 0 });
+      press(canvas, 20, 20); // board (10, 10)
+      // 4 board units from the neighbour's edge is 8 screen pixels: out of reach.
+      moveTo(canvas, 2 * (10 + 196), 20);
+      expect((board.getShape(id) as BoxShape).x).toBeCloseTo(196);
+      // 2 board units is 4 screen pixels: snaps.
+      moveTo(canvas, 2 * (10 + 198), 20);
+      expect((board.getShape(id) as BoxShape).x).toBeCloseTo(200);
+      release(canvas);
+    });
+  });
+
   it('selects with a marquee and deletes with the Delete key', () => {
     const { board, drag, key, add } = setup();
     add({ type: 'rect', x: 0, y: 0, w: 20, h: 20, ...filled });

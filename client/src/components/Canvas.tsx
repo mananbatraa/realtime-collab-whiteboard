@@ -34,6 +34,7 @@ import {
   type Handle,
   type HandlePosition,
 } from '../board/resize';
+import { buildSnapIndex, SNAP_PX, snapMove, type Guide, type SnapIndex } from '../board/snap';
 import type { Bounds, Point, Shape, ShapeStyle, TextShape, Tool } from '../board/types';
 import type { Peer } from '../collab/presence';
 import { Cursors } from './Cursors';
@@ -44,7 +45,18 @@ type Gesture =
   | { kind: 'pan'; last: Point }
   | { kind: 'draw'; tool: DragTool; id: string | null; start: Point; startScreen: Point }
   | { kind: 'freehand'; id: string }
-  | { kind: 'move'; ids: string[]; last: Point; moved: boolean }
+  | {
+      kind: 'move';
+      ids: string[];
+      /** Pointer at the start of the drag; the move is computed from the total offset so snapping never drifts. */
+      start: Point;
+      /** Offset already written to the board. */
+      applied: Point;
+      /** Bounds of the selection at the start, and the other shapes' snap lines. */
+      bounds: Bounds | null;
+      snap: SnapIndex;
+      moved: boolean;
+    }
   | { kind: 'resize'; id: string; handle: Handle; original: Shape }
   | { kind: 'group-resize'; handle: CornerHandle; originals: Shape[] }
   | {
@@ -125,6 +137,7 @@ export function Canvas({
   };
   const [spaceHeld, setSpaceHeld] = useState(false);
   const [hoverHandle, setHoverHandle] = useState<Handle | null>(null);
+  const [guides, setGuides] = useState<Guide[]>([]);
   // The gesture lives in a ref; some of what it draws (a turning group
   // frame) has to be redrawn when it ends even if the board didn't change.
   const [, rerender] = useReducer((n: number) => n + 1, 0);
@@ -172,6 +185,14 @@ export function Canvas({
   };
   const worldPoint = (e: { clientX: number; clientY: number }) => screenToWorld(camera, screenPoint(e));
   const tolerance = 6 / camera.zoom;
+  /** The part of the board on screen, or null before layout (tests). */
+  const viewBounds = (): Bounds | null => {
+    const rect = rootRef.current?.getBoundingClientRect();
+    if (!rect || rect.width === 0 || rect.height === 0) return null;
+    const a = screenToWorld(camera, { x: 0, y: 0 });
+    const b = screenToWorld(camera, { x: rect.width, y: rect.height });
+    return { minX: a.x, minY: a.y, maxX: b.x, maxY: b.y };
+  };
 
   const rotateOffset = ROTATE_OFFSET_PX / camera.zoom;
 
@@ -303,7 +324,17 @@ export function Canvas({
           }
           if (next.has(hit.id) && !readOnly) {
             board.checkpoint();
-            gesture.current = { kind: 'move', ids: [...next], last: p, moved: false };
+            const ids = new Set(next);
+            const all = board.getShapes();
+            gesture.current = {
+              kind: 'move',
+              ids: [...ids],
+              start: p,
+              applied: { x: 0, y: 0 },
+              bounds: groupBounds(all.filter((s) => ids.has(s.id))),
+              snap: buildSnapIndex(all, ids, viewBounds()),
+              moved: false,
+            };
           }
         } else {
           const base = e.shiftKey ? new Set(selection) : new Set<string>();
@@ -343,11 +374,21 @@ export function Canvas({
         return;
       }
       case 'move': {
-        const dx = p.x - g.last.x;
-        const dy = p.y - g.last.y;
-        if (dx !== 0 || dy !== 0) {
-          board.moveShapes(g.ids, dx, dy);
-          g.last = p;
+        let dx = p.x - g.start.x;
+        let dy = p.y - g.start.y;
+        let nextGuides: Guide[] = [];
+        // Alt (Option) moves freely.
+        if (g.bounds && !e.altKey) {
+          const snapped = snapMove(g.snap, g.bounds, dx, dy, SNAP_PX / camera.zoom);
+          ({ dx, dy } = snapped);
+          nextGuides = snapped.guides;
+        }
+        setGuides((prev) => (prev.length === 0 && nextGuides.length === 0 ? prev : nextGuides));
+        const stepX = dx - g.applied.x;
+        const stepY = dy - g.applied.y;
+        if (stepX !== 0 || stepY !== 0) {
+          board.moveShapes(g.ids, stepX, stepY);
+          g.applied = { x: dx, y: dy };
           g.moved = true;
         }
         return;
@@ -399,6 +440,9 @@ export function Canvas({
         rerender();
         break;
       case 'move':
+        setGuides([]);
+        board.checkpoint();
+        break;
       case 'resize':
       case 'group-resize':
       case 'erase':
@@ -497,6 +541,19 @@ export function Canvas({
               rotateOffset={rotateOffset}
             />
           )}
+          {guides.map((guide) => (
+            <line
+              key={`${guide.axis}-${guide.at}`}
+              className="snap-guide"
+              x1={guide.axis === 'x' ? guide.at : guide.from}
+              y1={guide.axis === 'x' ? guide.from : guide.at}
+              x2={guide.axis === 'x' ? guide.at : guide.to}
+              y2={guide.axis === 'x' ? guide.to : guide.at}
+              strokeWidth={1 / camera.zoom}
+              pointerEvents="none"
+              data-testid="snap-guide"
+            />
+          ))}
           {marquee && (
             <rect
               {...(({ x, y, w, h }) => ({ x, y, width: w, height: h }))(normalizeRect(marquee.a, marquee.b))}
