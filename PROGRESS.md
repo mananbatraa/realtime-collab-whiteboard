@@ -2,6 +2,29 @@
 
 Handoff notes between build runs. Newest first.
 
+## 2026-12-06, improvement run: snap and alignment guides
+
+Picked up the first idea from the slot's closing notes.
+
+**Done**
+
+- `client/src/board/snap.ts`: while dragging a selection, its left/centre/right and top/middle/bottom lines snap to the same lines of other shapes on screen within 6 screen pixels (divided by zoom). Each axis snaps on its own, the closest line wins. Lines of the non-moving shapes are collected once per drag into two sorted arrays, so each pointer move is six binary searches. Guides are reported for every line that lines up after snapping and span all shapes on it.
+- `Canvas.tsx`: the move gesture now works from the total pointer offset since the drag began (no drift when snapping in and out), writes only the step since the last applied offset, and draws pink `snap-guide` lines (`--snap` colour, light and dark). `Alt`/`Option` moves freely. Still one undo step per drag.
+- Benchmark `client/src/board/snap.bench.ts` (tinybench, `npm run bench --workspace client`, runs only with `BENCH=1`): 2.6 µs per move at 50k shapes vs 1.2 ms for a linear scan.
+- README: feature, design decision, test table, benchmark table, shortcut row.
+
+**Test status:** all passing locally.
+
+- server vitest: 112 (unchanged)
+- client vitest: 264 (was 243): 16 snap unit tests, 5 Whiteboard tests (guide shown and cleared, centre alignment, multi-selection, Alt, zoom-scaled reach)
+- Playwright e2e: 20 (was 19): snap with a guide, peer sees the aligned position, Alt moves freely
+- lint, prettier, `tsc --noEmit` (both workspaces): clean
+
+**Ideas next**
+
+1. Snap while resizing (corner handles to neighbours' edges) and equal-spacing guides.
+2. Sticky notes / text wrapping inside shapes.
+
 ## 2026-11-27, 10:40 PM run (run 6, last run of the Nov 26-27 slot)
 
 Final polish pass. The slot is over after this run; no more scheduled work on this repo.

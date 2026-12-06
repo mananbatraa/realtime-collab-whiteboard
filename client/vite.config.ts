@@ -28,7 +28,8 @@ export default defineConfig({
     environment: 'jsdom',
     globals: true,
     setupFiles: ['./src/test/setup.ts'],
-    include: ['src/**/*.test.{ts,tsx}'],
+    // `npm run bench` sets BENCH=1 to run the benchmarks instead of the tests.
+    include: process.env.BENCH ? ['src/**/*.bench.ts'] : ['src/**/*.test.{ts,tsx}'],
     css: false,
   },
 });
