@@ -323,6 +323,14 @@ export function rotateShapes(originals: readonly Shape[], pivot: Point, delta: n
 }
 
 /**
+ * A group that holds text or a rotated shape can only scale uniformly and
+ * never flips (see `resizeGroup`).
+ */
+export function isRigidGroup(shapes: readonly Shape[]): boolean {
+  return shapes.some((s) => s.type === 'text' || rotationOf(s) !== 0);
+}
+
+/**
  * Patches that resize a multi-selection by dragging a corner of its combined
  * bounds. Every shape scales about the opposite corner, so the group keeps
  * its layout.
@@ -340,7 +348,7 @@ export function resizeGroup(
   const out: PatchSet = new Map();
   const bounds = groupBounds(originals);
   if (!bounds) return out;
-  const rigid = originals.some((s) => s.type === 'text' || rotationOf(s) !== 0);
+  const rigid = isRigidGroup(originals);
   const { anchor, sx, sy } = cornerScale(bounds, handle, pointer, keepAspect || rigid, rigid);
   for (const s of originals) {
     if (rotationOf(s) === 0 || !isRotatable(s)) {

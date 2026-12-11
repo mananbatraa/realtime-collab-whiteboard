@@ -39,4 +39,34 @@ test.describe('snapping', () => {
     await expect(moved).toHaveAttribute('x', '503');
     await expect(alice.getByTestId('snap-guide')).toHaveCount(0);
   });
+
+  test('a resized shape snaps its dragged edge to a neighbour, and everyone sees the snapped size', async ({
+    browser,
+    baseURL,
+  }) => {
+    const room = uniqueRoom('snap-resize');
+    const alice = await openBoard(browser, room, baseURL);
+    const bob = await openBoard(browser, room, baseURL);
+
+    await alice.keyboard.press('r');
+    await drag(alice, [300, 300], [400, 360]);
+    await alice.keyboard.press('r');
+    // Same top, shorter: the new rectangle stays selected with its handles.
+    await drag(alice, [500, 300], [560, 330]);
+    await alice.keyboard.press('v');
+
+    // Drag the bottom-right handle so the bottom edge would land at 356, 4px above the first's bottom.
+    await alice.mouse.move(560, 330);
+    await alice.mouse.down();
+    await alice.mouse.move(590, 356, { steps: 10 });
+    const guide = alice.getByTestId('snap-guide');
+    await expect(guide).toHaveCount(1);
+    await expect(guide).toHaveAttribute('y1', '360');
+    await alice.mouse.up();
+    await expect(guide).toHaveCount(0);
+
+    const resized = shapes(bob, 'rect').nth(1);
+    await expect(resized).toHaveAttribute('height', '60');
+    await expect(resized).toHaveAttribute('width', '90');
+  });
 });

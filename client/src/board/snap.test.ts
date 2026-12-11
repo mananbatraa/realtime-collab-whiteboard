@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { buildSnapIndex, snapMove } from './snap';
-import type { BoxShape, LineShape } from './types';
+import { buildSnapIndex, guidesAt, resizeGuides, snapMove, snapPoint, snapResize } from './snap';
+import { resizeGroup, resizeShape } from './resize';
+import { localBounds } from './geometry';
+import type { BoxShape, LineShape, TextShape } from './types';
 
 const style = { stroke: '#111', fill: 'transparent', strokeWidth: 2, z: 1 };
 const box = (id: string, x: number, y: number, w: number, h: number, rotation?: number): BoxShape => ({
@@ -133,5 +135,127 @@ describe('snapMove', () => {
     for (let i = 0; i < 10_000; i++) snapMove(big, moving, i * 0.7, i * 0.3, 5);
     // 10k pointer moves; a linear scan would be 600M comparisons.
     expect(performance.now() - t0).toBeLessThan(500);
+  });
+});
+
+describe('snapPoint', () => {
+  const index = buildSnapIndex([box('a', 100, 100, 50, 50)], none);
+
+  it('pulls each axis onto the nearest line within reach', () => {
+    expect(snapPoint(index, { x: 97, y: 153 }, 6)).toEqual({ x: 100, y: 150 });
+    expect(snapPoint(index, { x: 127, y: 300 }, 6)).toEqual({ x: 125, y: 300 });
+  });
+
+  it('leaves the point alone when nothing is near', () => {
+    expect(snapPoint(index, { x: 300, y: 300 }, 6)).toEqual({ x: 300, y: 300 });
+    expect(snapPoint(buildSnapIndex([], none), { x: 1, y: 2 }, 6)).toEqual({ x: 1, y: 2 });
+  });
+});
+
+describe('snapResize', () => {
+  // A neighbour whose left edge is x = 200 and top y = 100 (bottom 160).
+  const index = buildSnapIndex([box('n', 200, 100, 80, 60)], none);
+  const own = { minX: 0, minY: 0, maxX: 100, maxY: 50 };
+
+  it('snaps the dragged corner per axis on a free resize', () => {
+    expect(snapResize(index, own, 'se', { x: 196, y: 103 }, 6)).toEqual({ x: 200, y: 100 });
+    // Only x is in reach.
+    expect(snapResize(index, own, 'se', { x: 204, y: 80 }, 6)).toEqual({ x: 200, y: 80 });
+  });
+
+  it('snaps the west/north edges when dragging those handles', () => {
+    const right = { minX: 300, minY: 200, maxX: 400, maxY: 260 };
+    // nw corner pulled onto the neighbour's right edge (280) and bottom (160).
+    expect(snapResize(index, right, 'nw', { x: 277, y: 158 }, 6)).toEqual({ x: 280, y: 160 });
+  });
+
+  it('keeps the aspect ratio on a uniform resize and lets the closer edge win', () => {
+    // 100x50 box: pointer gives scale 1.96 (corner 196, 98). x is 4 off, y is 2 off: y wins.
+    const p = snapResize(index, own, 'se', { x: 196, y: 98 }, 6, true);
+    expect(p.x).toBeCloseTo(200);
+    expect(p.y).toBeCloseTo(100);
+    // Only a vertical line in reach (x = 203, 1 off): x wins and y follows the 2:1 ratio.
+    const lone = buildSnapIndex([box('n', 203, 500, 10, 10)], none);
+    const q = snapResize(lone, own, 'se', { x: 204, y: 102 }, 6, true);
+    expect(q.x).toBeCloseTo(203);
+    expect(q.y).toBeCloseTo(101.5);
+  });
+
+  it('feeds resizeShape a pointer that lands the edge exactly, with Shift', () => {
+    const shape = box('m', 0, 0, 100, 50);
+    const pointer = snapResize(index, localBounds(shape), 'se', { x: 150, y: 101 }, 6, true);
+    // The larger scale is the y one (101/50): the bottom edge snaps to 100.
+    expect(resizeShape(shape, 'se', pointer, true)).toMatchObject({ x: 0, y: 0, w: 200, h: 100 });
+  });
+
+  it('lands a text box edge on a neighbour although text scales through its font size', () => {
+    const text: TextShape = { id: 't', type: 'text', x: 0, y: 0, text: 'hello', fontSize: 20, ...style };
+    const b = localBounds(text); // 60 x 25
+    const pointer = snapResize(index, b, 'se', { x: 197, y: 82 }, 6, true, true);
+    const after = localBounds({ ...text, ...resizeShape(text, 'se', pointer) } as TextShape);
+    expect(after.maxX).toBeCloseTo(200);
+    expect(after.minX).toBe(0);
+  });
+
+  it('returns the pointer untouched when nothing is in reach', () => {
+    expect(snapResize(index, own, 'se', { x: 150, y: 70 }, 6)).toEqual({ x: 150, y: 70 });
+    expect(snapResize(index, own, 'se', { x: 150, y: 70 }, 6, true)).toEqual({ x: 150, y: 70 });
+  });
+
+  it('ignores the axis of a zero-width box on a uniform resize', () => {
+    const flat = { minX: 0, minY: 0, maxX: 0, maxY: 50 };
+    const p = snapResize(index, flat, 'se', { x: 0, y: 97 }, 6, true);
+    expect(p.x).toBe(0);
+    expect(p.y).toBeCloseTo(100);
+  });
+
+  it('snaps a group resize so its edge lands on the neighbour', () => {
+    const shapes = [box('a', 0, 0, 40, 40), box('b', 60, 0, 40, 40)];
+    const bounds = { minX: 0, minY: 0, maxX: 100, maxY: 40 };
+    const pointer = snapResize(index, bounds, 'se', { x: 203, y: 60 }, 6);
+    const patches = resizeGroup(shapes, 'se', pointer);
+    const b = patches.get('b')!;
+    expect((b.x as number) + (b.w as number)).toBeCloseTo(200);
+  });
+});
+
+describe('resizeGuides', () => {
+  const index = buildSnapIndex([box('n', 200, 100, 80, 60)], none);
+
+  it('reports moved edges that sit on a line, spanning both shapes', () => {
+    const guides = resizeGuides(
+      index,
+      { minX: 0, minY: 0, maxX: 100, maxY: 50 },
+      { minX: 0, minY: 0, maxX: 200, maxY: 100 },
+      'se',
+    );
+    expect(guides).toEqual([
+      { axis: 'x', at: 200, from: 0, to: 160 },
+      { axis: 'y', at: 100, from: 0, to: 280 },
+    ]);
+  });
+
+  it('never reports the anchored edges', () => {
+    // The anchored left edge (200) lines up with the neighbour, but it didn't move.
+    const before = { minX: 200, minY: 300, maxX: 250, maxY: 350 };
+    const after = { minX: 200, minY: 300, maxX: 263, maxY: 370 };
+    expect(resizeGuides(index, before, after, 'se')).toEqual([]);
+  });
+
+  it('follows the moving edge across a flip', () => {
+    // Dragging the se corner left past the anchor: the moved edge is now minX.
+    const before = { minX: 300, minY: 0, maxX: 400, maxY: 50 };
+    const after = { minX: 280, minY: 0, maxX: 300, maxY: 50 };
+    expect(resizeGuides(index, before, after, 'se')).toEqual([{ axis: 'x', at: 280, from: 0, to: 160 }]);
+  });
+});
+
+describe('guidesAt', () => {
+  it('draws a guide for a line endpoint that sits on a line', () => {
+    const index = buildSnapIndex([box('n', 200, 100, 80, 60)], none);
+    expect(guidesAt(index, { minX: 0, minY: 0, maxX: 240, maxY: 130 }, [240], [130])).toEqual([
+      { axis: 'x', at: 240, from: 0, to: 160 },
+      { axis: 'y', at: 130, from: 0, to: 280 },
+    ]);
   });
 });

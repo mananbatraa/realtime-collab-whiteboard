@@ -16,6 +16,7 @@ import {
   rotationOf,
   rotationTransform,
   shapeAt,
+  shapeBounds,
   shapesInMarquee,
   textSize,
 } from '../board/geometry';
@@ -26,6 +27,7 @@ import {
   groupHandles,
   handlesFor,
   isCorner,
+  isRigidGroup,
   resizeGroup,
   resizeShape,
   rotateShapes,
@@ -34,7 +36,17 @@ import {
   type Handle,
   type HandlePosition,
 } from '../board/resize';
-import { buildSnapIndex, SNAP_PX, snapMove, type Guide, type SnapIndex } from '../board/snap';
+import {
+  buildSnapIndex,
+  guidesAt,
+  SNAP_PX,
+  snapMove,
+  snapPoint,
+  snapResize,
+  resizeGuides,
+  type Guide,
+  type SnapIndex,
+} from '../board/snap';
 import type { Bounds, Point, Shape, ShapeStyle, TextShape, Tool } from '../board/types';
 import type { Peer } from '../collab/presence';
 import { Cursors } from './Cursors';
@@ -57,8 +69,15 @@ type Gesture =
       snap: SnapIndex;
       moved: boolean;
     }
-  | { kind: 'resize'; id: string; handle: Handle; original: Shape }
-  | { kind: 'group-resize'; handle: CornerHandle; originals: Shape[] }
+  | {
+      kind: 'resize';
+      id: string;
+      handle: Handle;
+      original: Shape;
+      /** Other shapes' snap lines (unused for rotated shapes, whose edges aren't axis-aligned). */
+      snap: SnapIndex;
+    }
+  | { kind: 'group-resize'; handle: CornerHandle; originals: Shape[]; bounds: Bounds | null; snap: SnapIndex }
   | {
       kind: 'rotate';
       originals: Shape[];
@@ -303,9 +322,21 @@ export function Canvas({
               delta: 0,
             };
           } else if (target.kind === 'single') {
-            gesture.current = { kind: 'resize', id: target.shape.id, handle, original: target.shape };
+            gesture.current = {
+              kind: 'resize',
+              id: target.shape.id,
+              handle,
+              original: target.shape,
+              snap: buildSnapIndex(board.getShapes(), new Set([target.shape.id]), viewBounds()),
+            };
           } else if (isCorner(handle)) {
-            gesture.current = { kind: 'group-resize', handle, originals: target.shapes };
+            gesture.current = {
+              kind: 'group-resize',
+              handle,
+              originals: target.shapes,
+              bounds: groupBounds(target.shapes),
+              snap: buildSnapIndex(board.getShapes(), new Set(target.shapes.map((s) => s.id)), viewBounds()),
+            };
           }
           return;
         }
@@ -394,11 +425,43 @@ export function Canvas({
         return;
       }
       case 'resize': {
-        board.resizeShape(g.id, resizeShape(g.original, g.handle, p, e.shiftKey));
+        // Alt (Option) resizes freely; rotated edges don't line up with the axes.
+        const snapping = !e.altKey && rotationOf(g.original) === 0;
+        const threshold = SNAP_PX / camera.zoom;
+        const o = g.original;
+        let pointer = p;
+        if (snapping && (o.type === 'line' || o.type === 'arrow')) {
+          // Shift locks the angle instead.
+          if (!e.shiftKey) pointer = snapPoint(g.snap, p, threshold);
+        } else if (snapping && isCorner(g.handle)) {
+          const text = o.type === 'text';
+          pointer = snapResize(g.snap, localBounds(o), g.handle, p, threshold, e.shiftKey || text, text);
+        }
+        const patch = resizeShape(o, g.handle, pointer, e.shiftKey);
+        board.resizeShape(g.id, patch);
+        const after = { ...o, ...patch } as Shape;
+        let next: Guide[] = [];
+        if (snapping && (after.type === 'line' || after.type === 'arrow')) {
+          const end = g.handle === 'start' ? { x: after.x1, y: after.y1 } : { x: after.x2, y: after.y2 };
+          next = guidesAt(g.snap, shapeBounds(after), [end.x], [end.y]);
+        } else if (snapping && isCorner(g.handle)) {
+          next = resizeGuides(g.snap, localBounds(o), localBounds(after), g.handle);
+        }
+        setGuides((prev) => (prev.length === 0 && next.length === 0 ? prev : next));
         return;
       }
       case 'group-resize': {
-        board.applyPatches(resizeGroup(g.originals, g.handle, p, e.shiftKey));
+        const snapping = !e.altKey && g.bounds !== null;
+        let pointer = p;
+        if (snapping) {
+          const rigid = isRigidGroup(g.originals);
+          pointer = snapResize(g.snap, g.bounds!, g.handle, p, SNAP_PX / camera.zoom, e.shiftKey || rigid, rigid);
+        }
+        const patches = resizeGroup(g.originals, g.handle, pointer, e.shiftKey);
+        board.applyPatches(patches);
+        const after = snapping ? groupBounds(g.originals.map((s) => ({ ...s, ...patches.get(s.id) }) as Shape)) : null;
+        const next = after ? resizeGuides(g.snap, g.bounds!, after, g.handle) : [];
+        setGuides((prev) => (prev.length === 0 && next.length === 0 ? prev : next));
         return;
       }
       case 'rotate': {
@@ -445,6 +508,9 @@ export function Canvas({
         break;
       case 'resize':
       case 'group-resize':
+        setGuides([]);
+        board.checkpoint();
+        break;
       case 'erase':
         board.checkpoint();
         break;

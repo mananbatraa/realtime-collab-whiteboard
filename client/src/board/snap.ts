@@ -1,11 +1,12 @@
 import { shapeBounds } from './geometry';
-import type { Bounds, Shape } from './types';
+import type { Bounds, Point, Shape } from './types';
 
 /**
  * Snapping while moving shapes: the dragged selection's left edge, centre and
  * right edge (and top, middle, bottom) are pulled onto the same lines of the
  * other shapes when they come within a few screen pixels, and the matched
- * lines are drawn as guides.
+ * lines are drawn as guides. While resizing, the edges the handle moves (and
+ * line endpoints) snap to the same lines.
  *
  * The other shapes don't move during a drag, so their lines are collected
  * once when the drag starts and kept sorted; each pointer move is then six
@@ -156,4 +157,98 @@ export function snapMove(index: SnapIndex, moving: Bounds, dx: number, dy: numbe
     ...(cy === null ? [] : guidesFor('y', index.ys, lines(minY, maxY), minX, maxX)),
   ];
   return { dx: sdx, dy: sdy, guides };
+}
+
+/** Corner of a resize handle; the same names as `CornerHandle` in resize.ts. */
+type Corner = 'nw' | 'ne' | 'sw' | 'se';
+
+/**
+ * Pulls a line endpoint (or any free point) onto the nearest vertical and
+ * horizontal snap lines within `threshold`. Each axis snaps on its own.
+ */
+export function snapPoint(index: SnapIndex, p: Point, threshold: number): Point {
+  const cx = bestCorrection(index.xs, [p.x], threshold);
+  const cy = bestCorrection(index.ys, [p.y], threshold);
+  return { x: p.x + (cx ?? 0), y: p.y + (cy ?? 0) };
+}
+
+/**
+ * Snapping while resizing: returns the pointer to feed the resize maths so
+ * that the edges the `handle` moves land on other shapes' lines. `box` is the
+ * axis-aligned box being resized as it was when the drag began.
+ *
+ * A free resize moves the corner with the pointer, so each axis snaps on its
+ * own. A `uniform` resize (Shift, text, or a group holding rotated shapes or
+ * text) has one scale factor: the edge that needs the smaller correction
+ * wins and the other edge follows the aspect ratio. The returned pointer is
+ * then exactly the corner that scale gives, so the resize maths (which takes
+ * the larger of the two axis scales) lands on it. `noFlip` mirrors the
+ * resize maths for shapes that can't flip.
+ */
+export function snapResize(
+  index: SnapIndex,
+  box: Bounds,
+  handle: Corner,
+  pointer: Point,
+  threshold: number,
+  uniform = false,
+  noFlip = false,
+): Point {
+  const west = handle === 'nw' || handle === 'sw';
+  const north = handle === 'nw' || handle === 'ne';
+  const ax = west ? box.maxX : box.minX;
+  const ay = north ? box.maxY : box.minY;
+  const w = (west ? box.minX : box.maxX) - ax;
+  const h = (north ? box.minY : box.maxY) - ay;
+  if (!uniform) return snapPoint(index, pointer, threshold);
+
+  let sx = w === 0 ? 1 : (pointer.x - ax) / w;
+  let sy = h === 0 ? 1 : (pointer.y - ay) / h;
+  if (noFlip) {
+    sx = Math.max(0, sx);
+    sy = Math.max(0, sy);
+  }
+  const signX = Math.sign(sx || 1);
+  const signY = Math.sign(sy || 1);
+  const s = w === 0 ? Math.abs(sy) : h === 0 ? Math.abs(sx) : Math.max(Math.abs(sx), Math.abs(sy));
+  const cornerX = ax + w * signX * s;
+  const cornerY = ay + h * signY * s;
+  const ex = w === 0 ? null : bestCorrection(index.xs, [cornerX], threshold);
+  const ey = h === 0 ? null : bestCorrection(index.ys, [cornerY], threshold);
+  if (ex === null && ey === null) return pointer;
+  const useX = ex !== null && (ey === null || Math.abs(ex) <= Math.abs(ey));
+  const s2 = useX ? Math.abs((cornerX + ex! - ax) / w) : Math.abs((cornerY + ey! - ay) / h);
+  return { x: ax + w * signX * s2, y: ay + h * signY * s2 };
+}
+
+/**
+ * Guides for the lines `xs` (vertical) and `ys` (horizontal) of a shape or
+ * selection whose bounds are now `bounds`: one for each line that lies on
+ * another shape's line, spanning both. Used after a resize, where only the
+ * moved edges are checked.
+ */
+export function guidesAt(index: SnapIndex, bounds: Bounds, xs: readonly number[], ys: readonly number[]): Guide[] {
+  return [
+    ...guidesFor('x', index.xs, xs, bounds.minY, bounds.maxY),
+    ...guidesFor('y', index.ys, ys, bounds.minX, bounds.maxX),
+  ];
+}
+
+/**
+ * Guides after a corner resize: the edges that moved (not the anchored
+ * ones, even after a flip) that now lie on other shapes' lines. `before` and
+ * `after` are the bounds of what is being resized.
+ */
+export function resizeGuides(index: SnapIndex, before: Bounds, after: Bounds, handle: Corner): Guide[] {
+  const west = handle === 'nw' || handle === 'sw';
+  const north = handle === 'nw' || handle === 'ne';
+  const ax = west ? before.maxX : before.minX;
+  const ay = north ? before.maxY : before.minY;
+  const moved = (v: number, anchor: number) => Math.abs(v - anchor) > SAME_LINE;
+  return guidesAt(
+    index,
+    after,
+    [after.minX, after.maxX].filter((x) => moved(x, ax)),
+    [after.minY, after.maxY].filter((y) => moved(y, ay)),
+  );
 }

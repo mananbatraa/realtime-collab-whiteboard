@@ -483,6 +483,120 @@ describe('Whiteboard resize handles', () => {
   });
 });
 
+describe('Whiteboard snapping while resizing', () => {
+  const filled = { stroke: '#000', fill: '#ccc', strokeWidth: 2 };
+  const pointer = (x: number, y: number, opts: { shiftKey?: boolean; altKey?: boolean } = {}) => ({
+    button: 0,
+    clientX: x,
+    clientY: y,
+    pointerId: 1,
+    ...opts,
+  });
+  const click = (canvas: HTMLElement, x: number, y: number) => {
+    fireEvent.pointerDown(canvas, pointer(x, y));
+    fireEvent.pointerUp(canvas, pointer(x, y));
+  };
+
+  it('pulls the dragged corner onto a neighbour, shows guides and clears them on release', () => {
+    const { board, canvas, add } = setup();
+    const id = add({ type: 'rect', x: 0, y: 0, w: 50, h: 50, ...filled });
+    add({ type: 'rect', x: 200, y: 100, w: 80, h: 60, ...filled });
+    click(canvas, 25, 25);
+    fireEvent.pointerDown(canvas, pointer(50, 50));
+    // Corner would land at (196, 103): within 6px of the neighbour's left edge and top.
+    fireEvent.pointerMove(canvas, pointer(196, 103));
+    expect(board.getShape(id)).toMatchObject({ x: 0, y: 0, w: 200, h: 100 });
+    const guides = screen.getAllByTestId('snap-guide');
+    expect(
+      guides.map((g) => [g.getAttribute('x1'), g.getAttribute('y1'), g.getAttribute('x2'), g.getAttribute('y2')]),
+    ).toEqual([
+      ['200', '0', '200', '160'],
+      ['0', '100', '280', '100'],
+    ]);
+    fireEvent.pointerMove(canvas, pointer(150, 70));
+    expect(board.getShape(id)).toMatchObject({ w: 150, h: 70 });
+    expect(screen.queryAllByTestId('snap-guide')).toHaveLength(0);
+    fireEvent.pointerMove(canvas, pointer(203, 140));
+    fireEvent.pointerUp(canvas, pointer(203, 140));
+    expect(board.getShape(id)).toMatchObject({ w: 200, h: 140 });
+    expect(screen.queryAllByTestId('snap-guide')).toHaveLength(0);
+    // Still one undo step.
+    act(() => board.undo());
+    expect(board.getShape(id)).toMatchObject({ w: 50, h: 50 });
+  });
+
+  it('keeps the aspect ratio with Shift while the closer edge snaps', () => {
+    const { board, canvas, add } = setup();
+    const id = add({ type: 'rect', x: 0, y: 0, w: 100, h: 50, ...filled });
+    add({ type: 'rect', x: 300, y: 103, w: 20, h: 20, ...filled });
+    click(canvas, 50, 25);
+    fireEvent.pointerDown(canvas, pointer(100, 50, { shiftKey: true }));
+    // Scale 2 would put the bottom at 100; the neighbour's top is 103.
+    fireEvent.pointerMove(canvas, pointer(150, 100, { shiftKey: true }));
+    fireEvent.pointerUp(canvas, pointer(150, 100));
+    const shape = board.getShape(id) as BoxShape;
+    expect(shape.h).toBeCloseTo(103);
+    expect(shape.w).toBeCloseTo(206);
+  });
+
+  it('resizes freely while Alt is held', () => {
+    const { board, canvas, add } = setup();
+    const id = add({ type: 'rect', x: 0, y: 0, w: 50, h: 50, ...filled });
+    add({ type: 'rect', x: 200, y: 100, w: 80, h: 60, ...filled });
+    click(canvas, 25, 25);
+    fireEvent.pointerDown(canvas, pointer(50, 50));
+    fireEvent.pointerMove(canvas, pointer(196, 103, { altKey: true }));
+    expect(board.getShape(id)).toMatchObject({ w: 196, h: 103 });
+    expect(screen.queryAllByTestId('snap-guide')).toHaveLength(0);
+    fireEvent.pointerUp(canvas, pointer(196, 103));
+  });
+
+  it('snaps a line endpoint to a corner, but not while Shift locks the angle', () => {
+    const { board, canvas, add } = setup();
+    const id = add({ type: 'line', x1: 0, y1: 0, x2: 100, y2: 0, ...filled });
+    add({ type: 'rect', x: 200, y: 100, w: 80, h: 60, ...filled });
+    click(canvas, 50, 0);
+    fireEvent.pointerDown(canvas, pointer(100, 0));
+    fireEvent.pointerMove(canvas, pointer(197, 104));
+    expect(board.getShape(id)).toMatchObject({ x2: 200, y2: 100 } satisfies Partial<LineShape>);
+    expect(screen.getAllByTestId('snap-guide')).toHaveLength(2);
+    fireEvent.pointerMove(canvas, pointer(197, 104, { shiftKey: true }));
+    const line = board.getShape(id) as LineShape;
+    // 45 degrees, not pulled onto the neighbour.
+    expect(line.x2).toBeCloseTo(line.y2);
+    fireEvent.pointerUp(canvas, pointer(197, 104));
+  });
+
+  it('snaps a group resize by its combined bounds', () => {
+    const { board, canvas, add, key } = setup();
+    const a = add({ type: 'rect', x: 0, y: 0, w: 50, h: 50, ...filled });
+    const b = add({ type: 'rect', x: 100, y: 0, w: 50, h: 50, ...filled });
+    key('a', { ctrlKey: true });
+    // Select only the two; the neighbour comes after.
+    add({ type: 'rect', x: 300, y: 400, w: 30, h: 30, ...filled });
+    fireEvent.pointerDown(canvas, pointer(150, 50));
+    // Right edge would land at 297; the neighbour's left edge is 300.
+    fireEvent.pointerMove(canvas, pointer(297, 100));
+    expect(screen.getAllByTestId('snap-guide')).toHaveLength(1);
+    fireEvent.pointerUp(canvas, pointer(297, 100));
+    expect(board.getShape(a)).toMatchObject({ x: 0, w: 100 });
+    expect(board.getShape(b)).toMatchObject({ x: 200, w: 100 });
+  });
+
+  it('does not snap a rotated shape, whose edges are not axis-aligned', () => {
+    const { board, canvas, add } = setup();
+    const id = add({ type: 'rect', x: 0, y: 0, w: 50, h: 50, rotation: Math.PI / 2, ...filled });
+    add({ type: 'rect', x: 200, y: 100, w: 80, h: 60, ...filled });
+    click(canvas, 25, 25);
+    // A quarter turn about the centre: the se corner handle is drawn at (0, 50).
+    fireEvent.pointerDown(canvas, pointer(0, 50));
+    fireEvent.pointerMove(canvas, pointer(-1, 103));
+    expect(screen.queryAllByTestId('snap-guide')).toHaveLength(0);
+    fireEvent.pointerUp(canvas, pointer(-1, 103));
+    expect((board.getShape(id) as BoxShape).w).not.toBe(50);
+  });
+});
+
 describe('Whiteboard rotation and group handles', () => {
   const filled = { stroke: '#000', fill: '#ccc', strokeWidth: 2 };
   const click = (canvas: HTMLElement, x: number, y: number) => {
