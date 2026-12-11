@@ -2,6 +2,29 @@
 
 Handoff notes between build runs. Newest first.
 
+## 2026-12-11, improvement run: snap while resizing
+
+Picked up the first idea from the last run.
+
+**Done**
+
+- `client/src/board/snap.ts`: `snapResize` snaps the pointer before the resize maths runs. A free resize snaps each axis of the dragged corner on its own; a uniform resize (Shift, text, or a group holding text or rotated shapes) picks the edge needing the smaller correction and returns the exact corner for that scale, so `resizeShape`/`resizeGroup` land the edge on the line. `snapPoint` for line/arrow endpoints, `resizeGuides` (only moved edges, follows flips) and `guidesAt`.
+- `resize.ts`: `isRigidGroup` exported so the canvas knows when a group scales uniformly.
+- `Canvas.tsx`: resize and group-resize gestures build the snap index on pointer-down, draw guides while dragging and clear them on release. Alt resizes freely, Shift on a line keeps the 45 degree lock instead, rotated shapes don't snap. Still one undo step.
+- README: feature, design decision, test table, shortcut row.
+
+**Test status:** all passing locally.
+
+- server vitest: 112 (unchanged)
+- client vitest: 284 (was 264): 14 snap unit tests, 6 Whiteboard tests
+- Playwright e2e: 21 (was 20): resize snaps with a guide, the peer sees the snapped size
+- lint, prettier, `tsc --noEmit` (both workspaces): clean
+
+**Ideas next**
+
+1. Equal-spacing guides (distribute) while moving.
+2. Sticky notes / text wrapping inside shapes.
+
 ## 2026-12-06, improvement run: snap and alignment guides
 
 Picked up the first idea from the slot's closing notes.
