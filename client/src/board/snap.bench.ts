@@ -55,6 +55,13 @@ it('snapping benchmark', async () => {
         i++;
         linearSnap(xs, ys, (i * 0.07) % 9000, (i * 0.03) % 8000, 6);
       })
+      .add('new row', () => {
+        // Entering a new row or column rebuilds its equal-spacing candidates.
+        i++;
+        index.spacingX.cache.clear();
+        index.spacingY.cache.clear();
+        snapMove(index, moving, (i * 0.07) % 9000, (i * 0.03) % 8000, 6);
+      })
       .add('build', () => {
         buildSnapIndex(shapes, new Set());
       });
@@ -67,6 +74,7 @@ it('snapping benchmark', async () => {
     rows.push({
       shapes: n.toLocaleString('en'),
       'snapMove per pointer move': `${us('snapMove').toFixed(2)} µs`,
+      'snapMove entering a new row': `${us('new row').toFixed(1)} µs`,
       'linear scan per move': `${us('linear').toFixed(1)} µs`,
       'buildSnapIndex (once per drag)': `${(us('build') / 1000).toFixed(2)} ms`,
     });
