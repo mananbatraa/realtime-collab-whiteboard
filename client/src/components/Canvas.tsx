@@ -46,6 +46,8 @@ import {
   resizeGuides,
   type Guide,
   type SnapIndex,
+  type SpacingGuide,
+  type Gap,
 } from '../board/snap';
 import type { Bounds, Point, Shape, ShapeStyle, TextShape, Tool } from '../board/types';
 import type { Peer } from '../collab/presence';
@@ -157,6 +159,7 @@ export function Canvas({
   const [spaceHeld, setSpaceHeld] = useState(false);
   const [hoverHandle, setHoverHandle] = useState<Handle | null>(null);
   const [guides, setGuides] = useState<Guide[]>([]);
+  const [spacing, setSpacing] = useState<SpacingGuide[]>([]);
   // The gesture lives in a ref; some of what it draws (a turning group
   // frame) has to be redrawn when it ends even if the board didn't change.
   const [, rerender] = useReducer((n: number) => n + 1, 0);
@@ -408,13 +411,16 @@ export function Canvas({
         let dx = p.x - g.start.x;
         let dy = p.y - g.start.y;
         let nextGuides: Guide[] = [];
+        let nextSpacing: SpacingGuide[] = [];
         // Alt (Option) moves freely.
         if (g.bounds && !e.altKey) {
           const snapped = snapMove(g.snap, g.bounds, dx, dy, SNAP_PX / camera.zoom);
           ({ dx, dy } = snapped);
           nextGuides = snapped.guides;
+          nextSpacing = snapped.spacing;
         }
         setGuides((prev) => (prev.length === 0 && nextGuides.length === 0 ? prev : nextGuides));
+        setSpacing((prev) => (prev.length === 0 && nextSpacing.length === 0 ? prev : nextSpacing));
         const stepX = dx - g.applied.x;
         const stepY = dy - g.applied.y;
         if (stepX !== 0 || stepY !== 0) {
@@ -504,6 +510,7 @@ export function Canvas({
         break;
       case 'move':
         setGuides([]);
+        setSpacing([]);
         board.checkpoint();
         break;
       case 'resize':
@@ -620,6 +627,11 @@ export function Canvas({
               data-testid="snap-guide"
             />
           ))}
+          {spacing.flatMap((guide) =>
+            guide.gaps.map((gap) => (
+              <SpacingGap key={`${guide.axis}-${gap.from}-${gap.to}`} axis={guide.axis} gap={gap} zoom={camera.zoom} />
+            )),
+          )}
           {marquee && (
             <rect
               {...(({ x, y, w, h }) => ({ x, y, width: w, height: h }))(normalizeRect(marquee.a, marquee.b))}
@@ -799,5 +811,22 @@ function TextEditor({ edit, camera, fontSize, color, onChange, onCommit, onCance
         }
       }}
     />
+  );
+}
+
+/**
+ * One gap of an equal-spacing guide: a line across the gap with a short tick
+ * at each end, drawn at a constant screen size.
+ */
+function SpacingGap({ axis, gap, zoom }: { axis: 'x' | 'y'; gap: Gap; zoom: number }) {
+  const tick = 4 / zoom;
+  const at = (main: number, cross: number) => (axis === 'x' ? { x: main, y: cross } : { x: cross, y: main });
+  const segment = (a: Point, b: Point) => ({ x1: a.x, y1: a.y, x2: b.x, y2: b.y });
+  return (
+    <g className="spacing-guide" strokeWidth={1 / zoom} pointerEvents="none" data-testid="spacing-guide">
+      <line {...segment(at(gap.from, gap.at), at(gap.to, gap.at))} />
+      <line {...segment(at(gap.from, gap.at - tick), at(gap.from, gap.at + tick))} />
+      <line {...segment(at(gap.to, gap.at - tick), at(gap.to, gap.at + tick))} />
+    </g>
   );
 }
