@@ -71,7 +71,8 @@ button {
   display: block;
 }
 
-.snap-guide {
+.snap-guide,
+.spacing-guide {
   stroke: var(--snap);
 }
 

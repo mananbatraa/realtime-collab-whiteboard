@@ -2,6 +2,30 @@
 
 Handoff notes between build runs. Newest first.
 
+## 2026-12-17, improvement run: equal-spacing guides
+
+Picked up the first idea from the last run.
+
+**Done**
+
+- `client/src/board/snap.ts`: moving now also snaps to equal spacing. In the selection's row (shapes overlapping its vertical range) it can land one gap past or before a pair of neighbours, continuing their spacing, or centred in a gap between two shapes; columns work the same along y. A gap counts only when nothing else in the row reaches into it or into the target spot (running max of right edges, one binary search). Alignment and spacing each propose a correction; the smaller wins, and both guides show when they agree. `SnapResult.spacing` carries the equal gaps, each drawn where the shapes on either side overlap.
+- The index keeps each shape's extent sorted by its top (left) edge, so a row is a binary-searched window bounded by the tallest shape, and the row's spots are cached per row (key: two binary searches), so most moves cost a few binary searches.
+- `Canvas.tsx`: `SpacingGap` draws each gap as a line with end ticks at constant screen size (`spacing-guide`, same pink as the snap guides), cleared on release; Alt still moves freely.
+- Benchmark gained an "entering a new row" column (170 µs at 50k shapes, cached moves 3.4 µs).
+- README: feature, design decision, test table, benchmark table, shortcut row.
+
+**Test status:** all passing locally.
+
+- server vitest: 112 (unchanged)
+- client vitest: 296 (was 284): 11 spacing unit tests, 1 Whiteboard test
+- Playwright e2e: 22 (was 21): equal-spacing snap with two gap guides, the peer sees it evenly spaced
+- lint, prettier, `tsc --noEmit` (both workspaces): clean
+
+**Ideas next**
+
+1. Sticky notes / text wrapping inside shapes.
+2. Equal-size snapping while resizing (match a neighbour's width or height).
+
 ## 2026-12-11, improvement run: snap while resizing
 
 Picked up the first idea from the last run.

@@ -55,7 +55,7 @@ describe('snapMove', () => {
   const index = buildSnapIndex([target], none);
 
   it('leaves a move alone when nothing is in range', () => {
-    expect(snapMove(index, moving, 20, 20, 5)).toEqual({ dx: 20, dy: 20, guides: [] });
+    expect(snapMove(index, moving, 20, 20, 5)).toEqual({ dx: 20, dy: 20, guides: [], spacing: [] });
   });
 
   it('pulls the left edge onto a left edge and reports a guide spanning both shapes', () => {
@@ -123,7 +123,7 @@ describe('snapMove', () => {
   });
 
   it('does nothing on an empty board', () => {
-    expect(snapMove(buildSnapIndex([], none), moving, 3, 4, 5)).toEqual({ dx: 3, dy: 4, guides: [] });
+    expect(snapMove(buildSnapIndex([], none), moving, 3, 4, 5)).toEqual({ dx: 3, dy: 4, guides: [], spacing: [] });
   });
 
   it('stays fast on a large board', () => {
@@ -135,6 +135,130 @@ describe('snapMove', () => {
     for (let i = 0; i < 10_000; i++) snapMove(big, moving, i * 0.7, i * 0.3, 5);
     // 10k pointer moves; a linear scan would be 600M comparisons.
     expect(performance.now() - t0).toBeLessThan(500);
+  });
+});
+
+describe('snapMove equal spacing', () => {
+  // A row: a at 100..140 and b at 200..240, both 0..50 tall, so the gap is 60.
+  const a = box('a', 100, 0, 40, 50);
+  const b = box('b', 200, 0, 40, 50);
+  const row = buildSnapIndex([a, b], none);
+
+  it('continues the spacing one gap past the last shape, with guides for both gaps', () => {
+    // Left edge at 297; one gap past b is 240 + 60 = 300. No edge or centre is near 297.
+    const r = snapMove(row, moving, 297, 0, 5);
+    expect(r.dx).toBe(300);
+    expect(r.spacing).toEqual([
+      {
+        axis: 'x',
+        gaps: [
+          { from: 140, to: 200, at: 25 },
+          { from: 240, to: 300, at: 25 },
+        ],
+      },
+    ]);
+  });
+
+  it('continues the spacing one gap before the first shape', () => {
+    // Right edge must end at 100 - 60 = 40, so the left edge at -10.
+    const r = snapMove(row, moving, -12, 0, 5);
+    expect(r.dx).toBe(-10);
+    expect(r.spacing[0]!.gaps.map((g) => [g.from, g.to])).toEqual([
+      [40, 100],
+      [140, 200],
+    ]);
+  });
+
+  it('centres the selection in the gap between two shapes', () => {
+    const wide = buildSnapIndex([box('l', 0, 0, 40, 50), box('r', 200, 0, 40, 50)], none);
+    // The gap 40..200 is 160; a 50-wide box centred in it starts at 95.
+    const r = snapMove(wide, moving, 93, 0, 5);
+    expect(r.dx).toBe(95);
+    expect(r.spacing[0]!.gaps.map((g) => [g.from, g.to])).toEqual([
+      [40, 95],
+      [145, 200],
+    ]);
+  });
+
+  it('draws each gap where the shapes on either side overlap', () => {
+    // The box spans y 12..62: its gap to b is drawn mid-way through 12..50.
+    const r = snapMove(row, moving, 297, 12, 5);
+    expect(r.dy).toBe(12);
+    expect(r.spacing[0]!.gaps).toEqual([
+      { from: 140, to: 200, at: 25 },
+      { from: 240, to: 300, at: 31 },
+    ]);
+  });
+
+  it('only uses shapes in the same row', () => {
+    const r = snapMove(row, moving, 297, 200, 5);
+    expect(r.dx).toBe(297);
+    expect(r.spacing).toEqual([]);
+  });
+
+  it('is not offered when another shape sits in the way', () => {
+    // c at 260..270 is between b and the spot 300 would take. Its own pair
+    // (b, c) has a gap of 20, so its next spot is 290: out of reach of 297.
+    const blocked = buildSnapIndex([a, b, box('c', 260, 0, 10, 50)], none);
+    const r = snapMove(blocked, moving, 297, 0, 5);
+    expect(r.dx).toBe(297);
+    expect(r.spacing).toEqual([]);
+  });
+
+  it('ignores a gap that another shape reaches into', () => {
+    // A tall shape spanning 120..210 covers the gap between a and b.
+    const covered = buildSnapIndex([a, b, box('c', 120, -20, 90, 200)], none);
+    expect(snapMove(covered, moving, 297, 0, 5).spacing).toEqual([]);
+  });
+
+  it('works along y for a column of shapes', () => {
+    const column = buildSnapIndex([box('a', 0, 100, 50, 40), box('b', 0, 200, 50, 40)], none);
+    const r = snapMove(column, moving, 0, 297, 5);
+    expect(r.dy).toBe(300);
+    expect(r.spacing).toEqual([
+      {
+        axis: 'y',
+        gaps: [
+          { from: 140, to: 200, at: 25 },
+          { from: 240, to: 300, at: 25 },
+        ],
+      },
+    ]);
+  });
+
+  it('lets a closer edge alignment win, and shows both when they agree', () => {
+    // Another shape far below whose left edge is at 298: one unit away beats three.
+    const closer = buildSnapIndex([a, b, box('d', 298, 500, 10, 10)], none);
+    const r = snapMove(closer, moving, 297, 0, 5);
+    expect(r.dx).toBe(298);
+    expect(r.spacing).toEqual([]);
+
+    const agree = buildSnapIndex([a, b, box('d', 300, 500, 10, 10)], none);
+    const both = snapMove(agree, moving, 297, 0, 5);
+    expect(both.dx).toBe(300);
+    expect(both.guides.some((g) => g.axis === 'x' && g.at === 300)).toBe(true);
+    expect(both.spacing).toHaveLength(1);
+  });
+
+  it('gives the same answers when the cached row changes during a drag', () => {
+    const index = buildSnapIndex([a, b], none);
+    expect(snapMove(index, moving, 297, 200, 5).dx).toBe(297);
+    expect(snapMove(index, moving, 297, 0, 5).dx).toBe(300);
+    expect(snapMove(index, moving, 297, 200, 5).dx).toBe(297);
+    expect(snapMove(index, moving, 297, 5, 5).dx).toBe(300);
+  });
+
+  it('matches a regular grid in every row and column', () => {
+    // 5x5 grid of 20x20 shapes every 40 units, so every gap is 20.
+    const grid = buildSnapIndex(
+      Array.from({ length: 25 }, (_, i) => box(`g${i}`, (i % 5) * 40, Math.floor(i / 5) * 40, 20, 20)),
+      none,
+    );
+    const small = { minX: 0, minY: 0, maxX: 20, maxY: 20 };
+    // The last column is 160..180, so one gap past it starts at 200; row 3 is at y 80.
+    const r = snapMove(grid, small, 198, 80, 3);
+    expect(r.dx).toBe(200);
+    expect(r.spacing[0]!.axis).toBe('x');
   });
 });
 

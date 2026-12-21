@@ -40,6 +40,38 @@ test.describe('snapping', () => {
     await expect(alice.getByTestId('snap-guide')).toHaveCount(0);
   });
 
+  test('a dragged shape snaps to equal spacing in a row, and everyone sees it evenly spaced', async ({
+    browser,
+    baseURL,
+  }) => {
+    const room = uniqueRoom('snap-spacing');
+    const alice = await openBoard(browser, room, baseURL);
+    const bob = await openBoard(browser, room, baseURL);
+
+    // Two 60x60 rectangles with a 60 pixel gap between them (260..320).
+    await alice.keyboard.press('r');
+    await drag(alice, [200, 300], [260, 360]);
+    await alice.keyboard.press('r');
+    await drag(alice, [320, 300], [380, 360]);
+    await alice.keyboard.press('r');
+    await drag(alice, [600, 500], [660, 560]);
+    await alice.keyboard.press('v');
+
+    // Drag the third by its left edge so it would land at (437, 297): one
+    // gap past the second rectangle is 440, and its top lines up at 300.
+    await alice.mouse.move(600, 530);
+    await alice.mouse.down();
+    await alice.mouse.move(437, 327, { steps: 10 });
+    const gaps = alice.getByTestId('spacing-guide');
+    await expect(gaps).toHaveCount(2);
+    await alice.mouse.up();
+    await expect(gaps).toHaveCount(0);
+
+    const moved = shapes(bob, 'rect').nth(2);
+    await expect(moved).toHaveAttribute('x', '440');
+    await expect(moved).toHaveAttribute('y', '300');
+  });
+
   test('a resized shape snaps its dragged edge to a neighbour, and everyone sees the snapped size', async ({
     browser,
     baseURL,

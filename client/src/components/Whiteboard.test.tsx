@@ -240,6 +240,34 @@ describe('Whiteboard selection and editing', () => {
       release(canvas);
     });
 
+    it('snaps to equal spacing in a row and draws the matching gaps until release', () => {
+      const { board, canvas, add } = setup();
+      add({ type: 'rect', x: 100, y: 0, w: 40, h: 50, ...filled });
+      add({ type: 'rect', x: 200, y: 0, w: 40, h: 50, ...filled });
+      const id = add({ type: 'rect', x: 0, y: 300, w: 50, h: 50, ...filled });
+      press(canvas, 10, 310);
+      // Left edge would land at 297; one 60-unit gap past the second shape is 300.
+      moveTo(canvas, 307, 10);
+      expect(board.getShape(id)).toMatchObject({ x: 300, y: 0 });
+      const gaps = screen.getAllByTestId('spacing-guide');
+      expect(gaps).toHaveLength(2);
+      // Each gap is a line across it plus a tick at both ends.
+      const [across] = gaps[1]!.querySelectorAll('line');
+      expect(across).toHaveAttribute('x1', '240');
+      expect(across).toHaveAttribute('x2', '300');
+      expect(across).toHaveAttribute('y1', '25');
+      // Alt moves freely and drops the guides.
+      moveTo(canvas, 307, 10, true);
+      expect(board.getShape(id)).toMatchObject({ x: 297, y: 0 });
+      expect(screen.queryAllByTestId('spacing-guide')).toHaveLength(0);
+      moveTo(canvas, 307, 10);
+      expect(screen.getAllByTestId('spacing-guide')).toHaveLength(2);
+      release(canvas);
+      expect(screen.queryAllByTestId('spacing-guide')).toHaveLength(0);
+      act(() => board.undo());
+      expect(board.getShape(id)).toMatchObject({ x: 0, y: 300 });
+    });
+
     it('snaps by screen pixels, so the reach shrinks when zoomed in', () => {
       const { board, canvas, add } = setup();
       const id = add({ type: 'rect', x: 0, y: 0, w: 50, h: 50, ...filled });
