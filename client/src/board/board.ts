@@ -95,7 +95,10 @@ export type ShapePatch = Partial<Omit<Shape, 'id' | 'type' | 'points'>> & Record
 export class Board {
   readonly shapes: Y.Map<YShape>;
   readonly undoManager: Y.UndoManager;
+  /** The sorted list handed out by `getShapes`, until something changes. */
   private cache: Shape[] | null = null;
+  /** Every shape as last read (null = malformed). Only shapes that change are read again. */
+  private readonly read = new Map<string, Shape | null>();
   private readonly listeners = new Set<() => void>();
 
   constructor(readonly doc: Y.Doc) {
@@ -104,8 +107,17 @@ export class Board {
       trackedOrigins: new Set([LOCAL_ORIGIN]),
       captureTimeout: 400,
     });
-    this.shapes.observeDeep(() => {
+    this.shapes.observeDeep((events) => {
       this.cache = null;
+      for (const event of events) {
+        // An event on the top-level map names the shapes added, replaced or
+        // deleted; one from deeper starts its path with the shape's id.
+        if (event instanceof Y.YMapEvent && event.target === this.shapes) {
+          for (const id of event.keysChanged) this.read.delete(id as string);
+        } else {
+          this.read.delete(event.path[0] as string);
+        }
+      }
       this.listeners.forEach((l) => l());
     });
     // Undo/redo availability changes without the shapes changing (e.g. a
@@ -122,12 +134,20 @@ export class Board {
     return () => this.listeners.delete(listener);
   };
 
-  /** All valid shapes, bottom to top. Cached until the next change. */
+  /**
+   * All valid shapes, bottom to top. Cached until the next change, and a
+   * shape that didn't change keeps its object identity, so dragging one shape
+   * on a big board re-renders that shape and not the whole board.
+   */
   getShapes = (): Shape[] => {
     if (!this.cache) {
       const list: Shape[] = [];
       this.shapes.forEach((m, id) => {
-        const s = readShape(id, m);
+        let s = this.read.get(id);
+        if (s === undefined) {
+          s = readShape(id, m);
+          this.read.set(id, s);
+        }
         if (s) list.push(s);
       });
       list.sort((a, b) => a.z - b.z || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
