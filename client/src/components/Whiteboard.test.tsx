@@ -1045,3 +1045,105 @@ describe('Whiteboard version history', () => {
     expect(screen.queryByRole('button', { name: 'History' })).toBeNull();
   });
 });
+
+describe('Whiteboard sticky notes and labels', () => {
+  const editor = () => screen.getByRole('textbox', { name: 'Text' });
+  const noEditor = () => expect(screen.queryByRole('textbox', { name: 'Text' })).toBeNull();
+  const style = { stroke: '#111', fill: 'transparent', strokeWidth: 2 };
+  const rect = { type: 'rect', x: 100, y: 100, w: 200, h: 100, ...style } as const;
+  const doubleClick = (el: Element, x: number, y: number) =>
+    fireEvent.doubleClick(el, { button: 0, clientX: x, clientY: y });
+
+  it('makes a note with one click and opens it for writing', () => {
+    const { board, canvas, key, container } = setup();
+    key('n');
+    fireEvent.pointerDown(canvas, { button: 0, clientX: 300, clientY: 300 });
+    fireEvent.pointerUp(canvas, { clientX: 300, clientY: 300 });
+    expect(board.getShapes()).toMatchObject([{ type: 'note', x: 220, y: 220, w: 160, h: 160 }]);
+    fireEvent.change(editor(), { target: { value: 'Buy milk  ' } });
+    fireEvent.keyDown(editor(), { key: 'Enter' });
+    noEditor();
+    expect(board.getShapes()[0]).toMatchObject({ text: 'Buy milk' });
+    expect(container.querySelector('[data-label-for]')).toHaveTextContent('Buy milk');
+    // Writing and placing are separate undo steps.
+    act(() => board.undo());
+    expect(board.getShapes()[0]).not.toHaveProperty('text');
+    act(() => board.undo());
+    expect(board.getShapes()).toHaveLength(0);
+  });
+
+  it('sizes a note by dragging, and keeps it when nothing is written', () => {
+    const { board, drag, key } = setup();
+    key('n');
+    drag([10, 10], [210, 110]);
+    fireEvent.keyDown(editor(), { key: 'Escape' });
+    noEditor();
+    expect(board.getShapes()).toMatchObject([{ type: 'note', w: 200, h: 100 }]);
+  });
+
+  it('labels an unfilled rectangle by double-clicking inside it', () => {
+    const { board, canvas, add, container } = setup();
+    add(rect);
+    doubleClick(canvas, 200, 150);
+    fireEvent.change(editor(), { target: { value: 'API' } });
+    fireEvent.blur(editor());
+    expect(board.getShapes()[0]).toMatchObject({ type: 'rect', text: 'API' });
+    expect(container.querySelector('[data-label-for]')).toHaveTextContent('API');
+  });
+
+  it('hides the label while it is edited, and clearing it keeps the box', () => {
+    const { board, canvas, add, container } = setup();
+    add({ ...rect, text: 'old' });
+    doubleClick(canvas, 200, 150);
+    expect(editor()).toHaveValue('old');
+    expect(container.querySelector('[data-label-for]')).toBeNull();
+    expect(container.querySelector('[data-shape-type="rect"]')).not.toBeNull();
+    fireEvent.change(editor(), { target: { value: '' } });
+    fireEvent.keyDown(editor(), { key: 'Enter' });
+    expect(board.getShapes()).toHaveLength(1);
+    expect(board.getShapes()[0]).not.toHaveProperty('text');
+  });
+
+  it('writes nothing when the text did not change', () => {
+    const { board, canvas, add } = setup();
+    add({ ...rect, text: 'same' });
+    const before = board.getShapes();
+    doubleClick(canvas, 200, 150);
+    fireEvent.keyDown(editor(), { key: 'Enter' });
+    expect(board.getShapes()).toBe(before);
+  });
+
+  it('closes the editor when a peer deletes the box being written in', () => {
+    const { board, canvas, add } = setup();
+    const id = add(rect);
+    doubleClick(canvas, 200, 150);
+    fireEvent.change(editor(), { target: { value: 'lost' } });
+    act(() => board.deleteShapes([id]));
+    noEditor();
+    expect(board.getShapes()).toHaveLength(0);
+  });
+
+  it('keeps what was typed when a word in the editor is double-clicked', () => {
+    const { canvas, add } = setup();
+    add({ type: 'text', x: 100, y: 100, text: 'hello', fontSize: 20, ...style });
+    doubleClick(canvas, 110, 110);
+    fireEvent.change(editor(), { target: { value: 'hello world' } });
+    doubleClick(editor(), 110, 110);
+    expect(editor()).toHaveValue('hello world');
+  });
+
+  it('leaves Enter to an input method that is composing', () => {
+    const { canvas, add } = setup();
+    add(rect);
+    doubleClick(canvas, 200, 150);
+    fireEvent.keyDown(editor(), { key: 'Enter', isComposing: true });
+    expect(editor()).toBeInTheDocument();
+  });
+
+  it('does not open an editor on a view-only board', () => {
+    const { canvas, add } = setup({ readOnly: true });
+    add({ ...rect, text: 'look' });
+    doubleClick(canvas, 200, 150);
+    noEditor();
+  });
+});

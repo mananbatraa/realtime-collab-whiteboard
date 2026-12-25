@@ -1,5 +1,6 @@
 import * as Y from 'yjs';
 import { normalizeAngle, simplifyPoints } from './geometry';
+import { MAX_LABEL } from './label';
 import type { PatchSet, ResizePatch } from './resize';
 import type { NewShape, Shape, ShapeStyle } from './types';
 
@@ -14,6 +15,7 @@ type YShape = Y.Map<unknown>;
 const NUMBER_FIELDS: Record<Shape['type'], readonly string[]> = {
   rect: ['x', 'y', 'w', 'h'],
   ellipse: ['x', 'y', 'w', 'h'],
+  note: ['x', 'y', 'w', 'h'],
   line: ['x1', 'y1', 'x2', 'y2'],
   arrow: ['x1', 'y1', 'x2', 'y2'],
   freehand: ['x', 'y'],
@@ -21,7 +23,7 @@ const NUMBER_FIELDS: Record<Shape['type'], readonly string[]> = {
 };
 
 /** Shapes that can carry an optional `rotation` field. */
-const ROTATABLE: ReadonlySet<string> = new Set(['rect', 'ellipse', 'freehand', 'text']);
+const ROTATABLE: ReadonlySet<string> = new Set(['rect', 'ellipse', 'note', 'freehand', 'text']);
 
 const isFiniteNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
@@ -72,6 +74,11 @@ export function readShape(id: string, m: YShape): Shape | null {
     if (typeof text !== 'string') return null;
     out.text = text;
   }
+  if (t === 'rect' || t === 'ellipse' || t === 'note') {
+    // Optional; anything that isn't text reads as no label.
+    const text = m.get('text');
+    if (typeof text === 'string' && text !== '') out.text = text.slice(0, MAX_LABEL);
+  }
   return out as unknown as Shape;
 }
 
@@ -95,7 +102,10 @@ export type ShapePatch = Partial<Omit<Shape, 'id' | 'type' | 'points'>> & Record
 export class Board {
   readonly shapes: Y.Map<YShape>;
   readonly undoManager: Y.UndoManager;
+  /** The sorted list handed out by `getShapes`, until something changes. */
   private cache: Shape[] | null = null;
+  /** Every shape as last read (null = malformed). Only shapes that change are read again. */
+  private readonly read = new Map<string, Shape | null>();
   private readonly listeners = new Set<() => void>();
 
   constructor(readonly doc: Y.Doc) {
@@ -104,8 +114,17 @@ export class Board {
       trackedOrigins: new Set([LOCAL_ORIGIN]),
       captureTimeout: 400,
     });
-    this.shapes.observeDeep(() => {
+    this.shapes.observeDeep((events) => {
       this.cache = null;
+      for (const event of events) {
+        // An event on the top-level map names the shapes added, replaced or
+        // deleted; one from deeper starts its path with the shape's id.
+        if (event instanceof Y.YMapEvent && event.target === this.shapes) {
+          for (const id of event.keysChanged) this.read.delete(id as string);
+        } else {
+          this.read.delete(event.path[0] as string);
+        }
+      }
       this.listeners.forEach((l) => l());
     });
     // Undo/redo availability changes without the shapes changing (e.g. a
@@ -122,12 +141,20 @@ export class Board {
     return () => this.listeners.delete(listener);
   };
 
-  /** All valid shapes, bottom to top. Cached until the next change. */
+  /**
+   * All valid shapes, bottom to top. Cached until the next change, and a
+   * shape that didn't change keeps its object identity, so dragging one shape
+   * on a big board re-renders that shape and not the whole board.
+   */
   getShapes = (): Shape[] => {
     if (!this.cache) {
       const list: Shape[] = [];
       this.shapes.forEach((m, id) => {
-        const s = readShape(id, m);
+        let s = this.read.get(id);
+        if (s === undefined) {
+          s = readShape(id, m);
+          this.read.set(id, s);
+        }
         if (s) list.push(s);
       });
       list.sort((a, b) => a.z - b.z || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -356,7 +383,8 @@ export class Board {
       for (const shape of target) {
         const { id, z, ...fields } = shape;
         const m = this.shapes.get(id);
-        if (!m || m.get('type') !== shape.type || !readShape(id, m)) {
+        const current = m ? readShape(id, m) : null;
+        if (!m || !current || current.type !== shape.type) {
           if (m) this.shapes.delete(id);
           this.insert(fields as NewShape, id, z);
           if (m) result.changed++;
@@ -367,16 +395,16 @@ export class Board {
         // Fields the version doesn't have (say, a rotation added since) go.
         for (const key of [...m.keys()]) {
           if (key === 'type' || key === 'z' || key in fields) continue;
-          // A stored rotation of 0 already reads as unrotated: not a change.
-          if (!(key === 'rotation' && m.get(key) === 0)) changed = true;
+          // A stored rotation of 0 or an empty label already reads as absent: not a change.
+          if (key in current) changed = true;
           m.delete(key);
         }
         for (const [key, value] of Object.entries({ ...fields, z })) {
           if (key === 'points') {
             const pts = m.get('points') as Y.Array<number>;
             const next = value as number[];
-            const current = pts.toArray();
-            if (current.length !== next.length || current.some((v, i) => v !== next[i])) {
+            const old = pts.toArray();
+            if (old.length !== next.length || old.some((v, i) => v !== next[i])) {
               pts.delete(0, pts.length);
               pts.push(next);
               changed = true;

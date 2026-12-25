@@ -1,5 +1,5 @@
-// Renders docs/screenshot.png: three people on one board, a rotated note and
-// the History panel. Start a server first, e.g.
+// Renders docs/screenshot.png: three people on one board, a rotated sticky note
+// and the History panel. Start a server first, e.g.
 //   PORT=4500 PERSISTENCE=memory STATIC_DIR=client/dist node server/dist/index.js
 //   node scripts/screenshot.mjs [out.png]
 import { chromium } from '@playwright/test';
@@ -25,11 +25,14 @@ const style = async (p, stroke, fill) => {
   if (stroke) await p.getByRole('button', { name: `Stroke ${stroke}` }).click();
   if (fill) await p.getByRole('button', { name: fill === 'transparent' ? 'No fill' : `Fill ${fill}` }).click();
 };
-const text = async (p, at, s) => {
-  await p.keyboard.press('t');
-  await p.mouse.click(...at);
+/** Writes inside a box; the tool has to be select. */
+const label = async (p, at, s) => {
+  await p.keyboard.press('v');
+  await p.mouse.dblclick(...at);
   await p.keyboard.type(s);
   await p.keyboard.press('Enter');
+  // Deselect, so the next style pick is for the next shape.
+  await p.keyboard.press('Escape');
 };
 const me = await open('Manan', 2);
 const priya = await open('Priya');
@@ -40,13 +43,12 @@ await me.keyboard.press('Escape');
 await style(me, '#1e1e1e', '#a5d8ff');
 await me.keyboard.press('r');
 await drag(me, [240, 200], [410, 310]);
-await style(me, '#1971c2');
-await text(me, [285, 240], 'Client');
+await label(me, [325, 255], 'Client');
 // Server box
 await style(me, '#1e1e1e', '#b2f2bb');
 await me.keyboard.press('r');
 await drag(me, [560, 200], [760, 310]);
-await text(me, [590, 240], 'Sync server');
+await label(me, [660, 255], 'Sync server');
 await me.keyboard.press('Escape');
 await style(me, '#1971c2', 'transparent');
 await me.keyboard.press('a');
@@ -55,20 +57,18 @@ await drag(me, [415, 255], [555, 255]);
 await style(priya, '#1e1e1e', '#ffec99');
 await priya.keyboard.press('o');
 await drag(priya, [560, 400], [760, 500]);
-await style(priya, '#e03131');
-await text(priya, [615, 436], 'History');
+await label(priya, [660, 450], 'History');
 await style(priya, '#1971c2', 'transparent');
 await priya.keyboard.press('a');
 await drag(priya, [660, 315], [660, 395]);
 // Rotated sticky note (Leo)
-await style(leo, '#f08c00', '#ffc9c9');
-await leo.keyboard.press('r');
-await drag(leo, [230, 400], [390, 500]);
-await style(leo, '#1e1e1e');
-await text(leo, [250, 436], 'Ship Friday!');
+await style(leo, '#1e1e1e', 'transparent');
+await leo.keyboard.press('n');
+await drag(leo, [230, 390], [390, 510]);
+await leo.keyboard.type('Ship on Friday! Priya writes the release notes');
+await leo.keyboard.press('Enter');
 await leo.keyboard.press('v');
-await drag(leo, [215, 385], [410, 515]);
-const h = await leo.getByTestId('group-rotate-handle').boundingBox();
+const h = await leo.getByTestId('rotate-handle').boundingBox();
 const hx = h.x + h.width / 2,
   hy = h.y + h.height / 2,
   cx = 310,

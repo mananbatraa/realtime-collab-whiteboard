@@ -2,6 +2,31 @@
 
 Handoff notes between build runs. Newest first.
 
+## 2026-12-25, improvement run: sticky notes and labels, cheaper drags
+
+Picked up the sticky note idea from the earlier runs.
+
+**Done**
+
+- New `note` shape and optional `text` on every box (`rect`, `ellipse`, `note`). `client/src/board/label.ts` wraps, shrinks (20 down to 8) and centres it at draw time; only the text is stored (plain string, last writer wins, capped at 2,000 characters). `ShapeView` and `exportSvg` share the layout, cached per shape object in a WeakMap.
+- Note tool (`N`): a click makes a 160 x 160 note, a drag sizes it, and the editor opens. Double-clicking inside any box edits its text, filled or not (`boxAt`). The editor covers the box's text area with the same font size and centring. If a peer deletes the box meanwhile, the editor closes.
+- `Board.getShapes` re-reads only the shapes a change touched. It used to rebuild all of them, so `ShapeView`'s memo never helped and every drag re-rendered the whole board. New `board.bench.ts`: 4.26 ms -> 0.86 ms per move at 10k shapes, and 9,999 shapes skip rendering.
+- Fixed: double-clicking a word in the text editor reset it to the saved text; Enter that confirms an input method's composition committed the text.
+- `npm audit fix`: cross-spawn and minimatch (both dev only).
+- README screenshot regenerated with a real sticky note and labelled boxes.
+
+**Test status:** all passing locally.
+
+- server vitest: 112 (unchanged)
+- client vitest: 334 (was 296)
+- Playwright e2e: 24 (was 22)
+- lint, prettier, `tsc --noEmit` (both workspaces): clean
+
+**Ideas next**
+
+1. Arrows that stay attached to the boxes they connect.
+2. Collaborative text inside notes (`Y.Text`), so two people can write in one note at once.
+
 ## 2026-12-17, improvement run: equal-spacing guides
 
 Picked up the first idea from the last run.

@@ -1,9 +1,16 @@
 import { memo } from 'react';
 import { arrowHead, freehandPath, rotationTransform } from '../board/geometry';
-import type { Shape } from '../board/types';
+import { FONT_FAMILY, labelOf } from '../board/label';
+import type { BoxShape, Shape } from '../board/types';
+
+interface ShapeViewProps {
+  shape: Shape;
+  /** Leaves out a box's text, while it is open in the editor. */
+  hideLabel?: boolean;
+}
 
 /** Renders one shape as SVG. Memoized: shapes are re-created only when they change. */
-export const ShapeView = memo(function ShapeView({ shape }: { shape: Shape }) {
+export const ShapeView = memo(function ShapeView({ shape, hideLabel = false }: ShapeViewProps) {
   const rotate = rotationTransform(shape);
   const common = {
     stroke: shape.stroke,
@@ -17,10 +24,35 @@ export const ShapeView = memo(function ShapeView({ shape }: { shape: Shape }) {
   const turned = { ...common, transform: rotate };
   switch (shape.type) {
     case 'rect':
-      return <rect x={shape.x} y={shape.y} width={shape.w} height={shape.h} rx={4} {...turned} />;
+    case 'note': {
+      const note = shape.type === 'note';
+      return (
+        <>
+          <rect
+            x={shape.x}
+            y={shape.y}
+            width={shape.w}
+            height={shape.h}
+            rx={note ? 2 : 4}
+            {...turned}
+            stroke={note ? 'none' : shape.stroke}
+          />
+          {!hideLabel && <LabelView shape={shape} />}
+        </>
+      );
+    }
     case 'ellipse':
       return (
-        <ellipse cx={shape.x + shape.w / 2} cy={shape.y + shape.h / 2} rx={shape.w / 2} ry={shape.h / 2} {...turned} />
+        <>
+          <ellipse
+            cx={shape.x + shape.w / 2}
+            cy={shape.y + shape.h / 2}
+            rx={shape.w / 2}
+            ry={shape.h / 2}
+            {...turned}
+          />
+          {!hideLabel && <LabelView shape={shape} />}
+        </>
       );
     case 'line':
       return <line x1={shape.x1} y1={shape.y1} x2={shape.x2} y2={shape.y2} {...common} />;
@@ -50,7 +82,7 @@ export const ShapeView = memo(function ShapeView({ shape }: { shape: Shape }) {
           fontSize={shape.fontSize}
           fill={shape.stroke}
           dominantBaseline="hanging"
-          fontFamily="ui-sans-serif, system-ui, sans-serif"
+          fontFamily={FONT_FAMILY}
           style={{ whiteSpace: 'pre', userSelect: 'none' }}
           transform={rotate}
           data-shape-id={shape.id}
@@ -65,3 +97,26 @@ export const ShapeView = memo(function ShapeView({ shape }: { shape: Shape }) {
       );
   }
 });
+
+/** The wrapped text inside a box. */
+function LabelView({ shape }: { shape: BoxShape }) {
+  const label = labelOf(shape);
+  if (!label) return null;
+  return (
+    <text
+      fontSize={label.fontSize}
+      fontFamily={FONT_FAMILY}
+      textAnchor="middle"
+      fill={shape.stroke}
+      style={{ whiteSpace: 'pre', userSelect: 'none' }}
+      transform={rotationTransform(shape)}
+      data-label-for={shape.id}
+    >
+      {label.lines.map((line, i) => (
+        <tspan key={i} x={label.centerX} y={label.baselines[i]}>
+          {line}
+        </tspan>
+      ))}
+    </text>
+  );
+}

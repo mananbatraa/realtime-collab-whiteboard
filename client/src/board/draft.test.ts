@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isDragTool, shapeFromDrag } from './draft';
+import { isDragTool, NOTE_FILL, noteAt, shapeFromDrag } from './draft';
 
 const style = { stroke: '#000', fill: 'transparent', strokeWidth: 2 };
 
@@ -37,5 +37,23 @@ describe('shapeFromDrag', () => {
     expect(isDragTool('arrow')).toBe(true);
     expect(isDragTool('freehand')).toBe(false);
     expect(isDragTool('select')).toBe(false);
+  });
+});
+
+describe('sticky notes', () => {
+  const style = { stroke: '#111', fill: 'transparent', strokeWidth: 2 };
+
+  it('are yellow unless a fill is chosen', () => {
+    expect(shapeFromDrag('note', { x: 0, y: 0 }, { x: 50, y: 40 }, style)).toMatchObject({
+      type: 'note',
+      w: 50,
+      h: 40,
+      fill: NOTE_FILL,
+    });
+    expect(noteAt({ x: 0, y: 0 }, { ...style, fill: '#a5d8ff' })).toMatchObject({ fill: '#a5d8ff' });
+  });
+
+  it('are centred on the click', () => {
+    expect(noteAt({ x: 200, y: 100 }, style)).toMatchObject({ x: 120, y: 20, w: 160, h: 160 });
   });
 });

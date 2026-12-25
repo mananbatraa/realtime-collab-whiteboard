@@ -110,3 +110,18 @@ describe('placement', () => {
     expect(placeShapes([], null, 16)).toEqual([]);
   });
 });
+
+describe('text in boxes', () => {
+  const note = { type: 'note', x: 0, y: 0, w: 10, h: 10, stroke: '#111', fill: '#ffec99', strokeWidth: 2 };
+
+  it('is kept by copy and paste', () => {
+    expect(validateShape({ ...note, text: 'hi' })).toEqual({ ...note, text: 'hi' });
+    expect(validateShape({ ...note, type: 'rect', text: 'hi' })).toMatchObject({ type: 'rect', text: 'hi' });
+    expect(validateShape({ ...note, text: '' })).toEqual(note);
+  });
+
+  it('is rejected when it is not text or too long', () => {
+    expect(validateShape({ ...note, text: 7 })).toBeNull();
+    expect(validateShape({ ...note, text: 'x'.repeat(2001) })).toBeNull();
+  });
+});
