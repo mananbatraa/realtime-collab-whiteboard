@@ -33,11 +33,14 @@ interface Rotatable {
 }
 
 export interface BoxShape extends ShapeBase, Rotatable {
-  type: 'rect' | 'ellipse';
+  /** A note is a sticky note: a filled square without an outline, made to be written on. */
+  type: 'rect' | 'ellipse' | 'note';
   x: number;
   y: number;
   w: number;
   h: number;
+  /** Text inside the box, wrapped to fit when drawn (see label.ts). Absent when there is none. */
+  text?: string;
 }
 
 export interface LineShape extends ShapeBase {
@@ -76,6 +79,6 @@ export type NewShape =
   | Omit<FreehandShape, 'id' | 'z'>
   | Omit<TextShape, 'id' | 'z'>;
 
-export type Tool = 'select' | 'hand' | 'rect' | 'ellipse' | 'line' | 'arrow' | 'freehand' | 'text' | 'eraser';
+export type Tool = 'select' | 'hand' | 'rect' | 'ellipse' | 'note' | 'line' | 'arrow' | 'freehand' | 'text' | 'eraser';
 
-export const SHAPE_TYPES: readonly ShapeType[] = ['rect', 'ellipse', 'line', 'arrow', 'freehand', 'text'];
+export const SHAPE_TYPES: readonly ShapeType[] = ['rect', 'ellipse', 'note', 'line', 'arrow', 'freehand', 'text'];

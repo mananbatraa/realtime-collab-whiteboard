@@ -93,3 +93,36 @@ describe('helpers', () => {
     );
   });
 });
+
+describe('text in boxes', () => {
+  const note: Shape = {
+    id: 'n',
+    type: 'note',
+    x: 0,
+    y: 0,
+    w: 160,
+    h: 160,
+    z: 1,
+    stroke: '#111111',
+    fill: '#ffec99',
+    strokeWidth: 8,
+    text: 'ship <b>the</b> thing on friday',
+  };
+
+  it('exports the wrapped, escaped lines, and no outline around a note', () => {
+    const { svg } = exportSvg([note])!;
+    const doc = new DOMParser().parseFromString(svg, 'image/svg+xml');
+    const lines = [...doc.querySelectorAll('tspan')].map((t) => t.textContent);
+    expect(lines.length).toBeGreaterThan(1);
+    expect(lines.join(' ')).toBe(note.text);
+    expect(doc.querySelector('text')!.getAttribute('text-anchor')).toBe('middle');
+    const rect = doc.querySelectorAll('rect')[1]!;
+    expect(rect.getAttribute('fill')).toBe('#ffec99');
+    expect(rect.hasAttribute('stroke')).toBe(false);
+  });
+
+  it('turns the text with its box', () => {
+    const { svg } = exportSvg([{ ...note, rotation: Math.PI / 2 }])!;
+    expect(svg.match(/transform="rotate\(90 80 80\)"/g)).toHaveLength(2);
+  });
+});

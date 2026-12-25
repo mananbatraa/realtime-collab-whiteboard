@@ -1,5 +1,6 @@
 import * as Y from 'yjs';
 import { normalizeAngle, simplifyPoints } from './geometry';
+import { MAX_LABEL } from './label';
 import type { PatchSet, ResizePatch } from './resize';
 import type { NewShape, Shape, ShapeStyle } from './types';
 
@@ -14,6 +15,7 @@ type YShape = Y.Map<unknown>;
 const NUMBER_FIELDS: Record<Shape['type'], readonly string[]> = {
   rect: ['x', 'y', 'w', 'h'],
   ellipse: ['x', 'y', 'w', 'h'],
+  note: ['x', 'y', 'w', 'h'],
   line: ['x1', 'y1', 'x2', 'y2'],
   arrow: ['x1', 'y1', 'x2', 'y2'],
   freehand: ['x', 'y'],
@@ -21,7 +23,7 @@ const NUMBER_FIELDS: Record<Shape['type'], readonly string[]> = {
 };
 
 /** Shapes that can carry an optional `rotation` field. */
-const ROTATABLE: ReadonlySet<string> = new Set(['rect', 'ellipse', 'freehand', 'text']);
+const ROTATABLE: ReadonlySet<string> = new Set(['rect', 'ellipse', 'note', 'freehand', 'text']);
 
 const isFiniteNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
@@ -71,6 +73,11 @@ export function readShape(id: string, m: YShape): Shape | null {
     const text = m.get('text');
     if (typeof text !== 'string') return null;
     out.text = text;
+  }
+  if (t === 'rect' || t === 'ellipse' || t === 'note') {
+    // Optional; anything that isn't text reads as no label.
+    const text = m.get('text');
+    if (typeof text === 'string' && text !== '') out.text = text.slice(0, MAX_LABEL);
   }
   return out as unknown as Shape;
 }
@@ -376,7 +383,8 @@ export class Board {
       for (const shape of target) {
         const { id, z, ...fields } = shape;
         const m = this.shapes.get(id);
-        if (!m || m.get('type') !== shape.type || !readShape(id, m)) {
+        const current = m ? readShape(id, m) : null;
+        if (!m || !current || current.type !== shape.type) {
           if (m) this.shapes.delete(id);
           this.insert(fields as NewShape, id, z);
           if (m) result.changed++;
@@ -387,16 +395,16 @@ export class Board {
         // Fields the version doesn't have (say, a rotation added since) go.
         for (const key of [...m.keys()]) {
           if (key === 'type' || key === 'z' || key in fields) continue;
-          // A stored rotation of 0 already reads as unrotated: not a change.
-          if (!(key === 'rotation' && m.get(key) === 0)) changed = true;
+          // A stored rotation of 0 or an empty label already reads as absent: not a change.
+          if (key in current) changed = true;
           m.delete(key);
         }
         for (const [key, value] of Object.entries({ ...fields, z })) {
           if (key === 'points') {
             const pts = m.get('points') as Y.Array<number>;
             const next = value as number[];
-            const current = pts.toArray();
-            if (current.length !== next.length || current.some((v, i) => v !== next[i])) {
+            const old = pts.toArray();
+            if (old.length !== next.length || old.some((v, i) => v !== next[i])) {
               pts.delete(0, pts.length);
               pts.push(next);
               changed = true;

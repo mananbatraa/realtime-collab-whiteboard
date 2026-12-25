@@ -1,4 +1,5 @@
 import { normalizeAngle, shapeBounds, unionBounds } from './geometry';
+import { MAX_LABEL } from './label';
 import type { NewShape, Point, Shape } from './types';
 
 /**
@@ -82,10 +83,13 @@ export function validateShape(value: unknown): NewShape | null {
   if (!rot) return null;
   switch (o.type) {
     case 'rect':
-    case 'ellipse': {
+    case 'ellipse':
+    case 'note': {
       const n = numbers(o, ['x', 'y', 'w', 'h']);
       if (!n || n.w! < 0 || n.h! < 0) return null;
-      return { type: o.type, x: n.x!, y: n.y!, w: n.w!, h: n.h!, ...style, ...rot };
+      if (o.text !== undefined && (typeof o.text !== 'string' || o.text.length > MAX_LABEL)) return null;
+      const label = o.text ? { text: o.text } : {};
+      return { type: o.type, x: n.x!, y: n.y!, w: n.w!, h: n.h!, ...label, ...style, ...rot };
     }
     case 'line':
     case 'arrow': {

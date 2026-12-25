@@ -5,6 +5,7 @@ export const TOOLS: ReadonlyArray<{ tool: Tool; label: string; key: string; icon
   { tool: 'hand', label: 'Pan', key: 'h', icon: '✋' },
   { tool: 'rect', label: 'Rectangle', key: 'r', icon: '▭' },
   { tool: 'ellipse', label: 'Ellipse', key: 'o', icon: '◯' },
+  { tool: 'note', label: 'Sticky note', key: 'n', icon: '🗒' },
   { tool: 'line', label: 'Line', key: 'l', icon: '╱' },
   { tool: 'arrow', label: 'Arrow', key: 'a', icon: '→' },
   { tool: 'freehand', label: 'Pen', key: 'p', icon: '✎' },

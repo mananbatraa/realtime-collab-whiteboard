@@ -1,5 +1,6 @@
 import { arrowHead, freehandPath, rotationTransform, shapeBounds, unionBounds } from './geometry';
-import type { Bounds, Shape } from './types';
+import { FONT_FAMILY, labelOf } from './label';
+import type { Bounds, BoxShape, Shape } from './types';
 
 export interface ExportOptions {
   /** Space around the drawing, in board units. */
@@ -13,8 +14,6 @@ export interface SvgExport {
   width: number;
   height: number;
 }
-
-const FONT_FAMILY = 'ui-sans-serif, system-ui, sans-serif';
 
 /** Escapes text for use in XML content and double-quoted attributes. */
 export function escapeXml(value: string): string {
@@ -38,6 +37,22 @@ function attrs(record: Record<string, string | number>): string {
     .join(' ');
 }
 
+/** The wrapped text inside a box, or nothing. */
+function labelToSvg(shape: BoxShape, color: string, turn: Record<string, string>): string {
+  const label = labelOf(shape);
+  if (!label) return '';
+  const lines = label.lines
+    .map((line, i) => `<tspan ${attrs({ x: label.centerX, y: label.baselines[i]! })}>${escapeXml(line)}</tspan>`)
+    .join('');
+  return `<text ${attrs({
+    'font-size': label.fontSize,
+    'font-family': FONT_FAMILY,
+    'text-anchor': 'middle',
+    fill: color,
+    ...turn,
+  })} xml:space="preserve">${lines}</text>`;
+}
+
 function shapeToSvg(shape: Shape): string {
   const stroke = safeColor(shape.stroke, '#1e1e1e');
   const fill = shape.fill === 'transparent' ? 'none' : safeColor(shape.fill, 'none');
@@ -51,7 +66,15 @@ function shapeToSvg(shape: Shape): string {
   const turn: Record<string, string> = rotate ? { transform: rotate } : {};
   switch (shape.type) {
     case 'rect':
-      return `<rect ${attrs({ x: shape.x, y: shape.y, width: shape.w, height: shape.h, rx: 4, fill, ...common, ...turn })}/>`;
+      return (
+        `<rect ${attrs({ x: shape.x, y: shape.y, width: shape.w, height: shape.h, rx: 4, fill, ...common, ...turn })}/>` +
+        labelToSvg(shape, stroke, turn)
+      );
+    case 'note':
+      return (
+        `<rect ${attrs({ x: shape.x, y: shape.y, width: shape.w, height: shape.h, rx: 2, fill, ...turn })}/>` +
+        labelToSvg(shape, stroke, turn)
+      );
     case 'ellipse':
       return `<ellipse ${attrs({
         cx: shape.x + shape.w / 2,
@@ -61,7 +84,7 @@ function shapeToSvg(shape: Shape): string {
         fill,
         ...common,
         ...turn,
-      })}/>`;
+      })}/>${labelToSvg(shape, stroke, turn)}`;
     case 'line':
       return `<line ${attrs({ x1: shape.x1, y1: shape.y1, x2: shape.x2, y2: shape.y2, fill: 'none', ...common })}/>`;
     case 'arrow': {
@@ -104,7 +127,7 @@ function shapeToSvg(shape: Shape): string {
 /** Bounds of a shape including its stroke, so thick outlines aren't clipped. */
 function paintedBounds(shape: Shape): Bounds {
   const b = shapeBounds(shape);
-  const half = shape.type === 'text' ? 0 : shape.strokeWidth / 2;
+  const half = shape.type === 'text' || shape.type === 'note' ? 0 : shape.strokeWidth / 2;
   // Arrow heads stick out past the endpoint.
   const extra = shape.type === 'arrow' ? 10 + shape.strokeWidth * 2 : 0;
   const pad = half + extra;
