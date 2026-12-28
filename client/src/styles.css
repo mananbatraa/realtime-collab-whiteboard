@@ -438,6 +438,15 @@ button {
   white-space: pre;
 }
 
+/* Over a box: the box sets the size, and text wraps the way label.ts wraps it. */
+.label-editor {
+  min-width: 0;
+  border: none;
+  text-align: center;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 900px) {
   .topbar {
     flex-wrap: wrap;

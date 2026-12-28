@@ -2,10 +2,10 @@ import { normalizeRect } from './geometry';
 import type { NewShape, Point, ShapeStyle, Tool } from './types';
 
 /** Shape tools that draw by dragging from a start point. */
-export type DragTool = Extract<Tool, 'rect' | 'ellipse' | 'line' | 'arrow'>;
+export type DragTool = Extract<Tool, 'rect' | 'ellipse' | 'note' | 'line' | 'arrow'>;
 
 export const isDragTool = (tool: Tool): tool is DragTool =>
-  tool === 'rect' || tool === 'ellipse' || tool === 'line' || tool === 'arrow';
+  tool === 'rect' || tool === 'ellipse' || tool === 'note' || tool === 'line' || tool === 'arrow';
 
 /**
  * The shape a drag from `start` to `end` produces. With `constrain` (Shift),
@@ -38,7 +38,28 @@ export function shapeFromDrag(
       y: start.y + Math.sign(end.y - start.y || 1) * size,
     };
   }
-  return { type: tool, ...normalizeRect(start, target), ...style };
+  const box = normalizeRect(start, target);
+  return { type: tool, ...box, ...(tool === 'note' ? noteStyle(style) : style) };
+}
+
+/** Side of the sticky note a plain click makes, in board units. */
+export const NOTE_SIZE = 160;
+export const NOTE_FILL = '#ffec99';
+
+/** Notes are always paper: with no fill chosen they are yellow. */
+function noteStyle(style: ShapeStyle): ShapeStyle {
+  return style.fill === 'transparent' ? { ...style, fill: NOTE_FILL } : style;
+}
+
+/** The sticky note a click at `center` makes. */
+export function noteAt(center: Point, style: ShapeStyle): NewShape {
+  const half = NOTE_SIZE / 2;
+  return shapeFromDrag(
+    'note',
+    { x: center.x - half, y: center.y - half },
+    { x: center.x + half, y: center.y + half },
+    style,
+  );
 }
 
 /** Drags shorter than this (in screen px) count as clicks, not shapes. */

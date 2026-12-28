@@ -207,7 +207,8 @@ function scaleShape(original: Shape, anchor: Point, sx: number, sy: number): Res
     case 'arrow':
       return { x1: mapX(original.x1), y1: mapY(original.y1), x2: mapX(original.x2), y2: mapY(original.y2) };
     case 'rect':
-    case 'ellipse': {
+    case 'ellipse':
+    case 'note': {
       const x1 = mapX(original.x);
       const y1 = mapY(original.y);
       const x2 = mapX(original.x + original.w);

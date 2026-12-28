@@ -1,4 +1,5 @@
-import type { Bounds, FreehandShape, Point, RotatableShape, Shape } from './types';
+import { isBox, labelOf } from './label';
+import type { Bounds, BoxShape, FreehandShape, Point, RotatableShape, Shape } from './types';
 
 export function normalizeRect(a: Point, b: Point): { x: number; y: number; w: number; h: number } {
   return {
@@ -53,6 +54,7 @@ export function localBounds(shape: Shape): Bounds {
   switch (shape.type) {
     case 'rect':
     case 'ellipse':
+    case 'note':
       return { minX: shape.x, minY: shape.y, maxX: shape.x + shape.w, maxY: shape.y + shape.h };
     case 'line':
     case 'arrow':
@@ -168,9 +170,15 @@ export function hitTest(shape: Shape, point: Point, tolerance = 4): boolean {
   const r = rotationOf(shape);
   const p = r === 0 ? point : rotatePoint(point, shapeCenter(shape), -r);
   const tol = tolerance + shape.strokeWidth / 2;
-  const filled = shape.fill !== 'transparent' && shape.fill !== 'none';
+  const filled = shape.type === 'note' || (shape.fill !== 'transparent' && shape.fill !== 'none');
+  // The text in an unfilled box can be grabbed too.
+  if (!filled && isBox(shape)) {
+    const b = labelOf(shape)?.bounds;
+    if (b && p.x >= b.minX && p.x <= b.maxX && p.y >= b.minY && p.y <= b.maxY) return true;
+  }
   switch (shape.type) {
-    case 'rect': {
+    case 'rect':
+    case 'note': {
       const inside =
         p.x >= shape.x - tol &&
         p.x <= shape.x + shape.w + tol &&
@@ -213,6 +221,15 @@ export function shapeAt(shapes: readonly Shape[], p: Point, tolerance = 4): Shap
   for (let i = shapes.length - 1; i >= 0; i--) {
     const s = shapes[i]!;
     if (hitTest(s, p, tolerance)) return s;
+  }
+  return null;
+}
+
+/** Topmost box with `p` anywhere inside it, filled or not: where a double-click writes. */
+export function boxAt(shapes: readonly Shape[], p: Point): BoxShape | null {
+  for (let i = shapes.length - 1; i >= 0; i--) {
+    const s = shapes[i]!;
+    if (isBox(s) && hitTest({ ...s, fill: '#fff' }, p, 0)) return s;
   }
   return null;
 }

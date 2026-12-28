@@ -3,14 +3,16 @@ import {
   useReducer,
   useRef,
   useState,
+  type CSSProperties,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import type { Board } from '../board/board';
 import { panBy, screenToWorld, zoomAt, type Camera } from '../board/camera';
-import { isDragTool, MIN_DRAG_PX, shapeFromDrag, type DragTool } from '../board/draft';
+import { isDragTool, MIN_DRAG_PX, noteAt, shapeFromDrag, type DragTool } from '../board/draft';
 import {
   boundsCenter,
+  boxAt,
   localBounds,
   normalizeRect,
   rotationOf,
@@ -20,6 +22,7 @@ import {
   shapesInMarquee,
   textSize,
 } from '../board/geometry';
+import { isBox, labelBox, layoutLabel, LABEL_FONT_SIZE, LINE_HEIGHT, MAX_LABEL } from '../board/label';
 import {
   closestHandle,
   cursorFor,
@@ -49,7 +52,7 @@ import {
   type SpacingGuide,
   type Gap,
 } from '../board/snap';
-import type { Bounds, Point, Shape, ShapeStyle, TextShape, Tool } from '../board/types';
+import type { Bounds, BoxShape, Point, Shape, ShapeStyle, TextShape, Tool } from '../board/types';
 import type { Peer } from '../collab/presence';
 import { Cursors } from './Cursors';
 import { ShapeView } from './ShapeView';
@@ -102,6 +105,8 @@ interface TextEdit {
   value: string;
   /** Rotation of the text being edited (radians), so the editor sits where the text is drawn. */
   rotation?: number;
+  /** Editing the text inside a box; the editor follows the box, not x and y. */
+  label?: boolean;
 }
 
 export interface CanvasProps {
@@ -245,7 +250,11 @@ export function Canvas({
     setTextEdit(null);
     const value = edit.value.replace(/\s+$/, '');
     board.checkpoint();
-    if (edit.id) {
+    if (edit.id && edit.label) {
+      // An empty box is still a box, so clearing its text doesn't delete it.
+      const shape = board.getShape(edit.id);
+      if (shape && isBox(shape) && value !== (shape.text ?? '')) board.updateShape(edit.id, { text: value });
+    } else if (edit.id) {
       if (value) board.updateShape(edit.id, { text: value });
       else board.deleteShapes([edit.id]);
     } else if (value) {
@@ -262,6 +271,9 @@ export function Canvas({
     }
     board.checkpoint();
   };
+
+  const editLabel = (shape: BoxShape) =>
+    setTextEdit({ id: shape.id, x: shape.x, y: shape.y, value: shape.text ?? '', label: true });
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 && e.button !== 1) return;
@@ -492,14 +504,21 @@ export function Canvas({
     }
   };
 
-  const endGesture = () => {
+  const endGesture = (e: ReactPointerEvent<HTMLDivElement>) => {
     const g = gesture.current;
     gesture.current = { kind: 'none' };
     switch (g.kind) {
-      case 'draw':
+      case 'draw': {
+        const cancelled = e.type === 'pointercancel';
+        // A click with the note tool makes a note of the usual size.
+        if (!g.id && g.tool === 'note' && !cancelled) g.id = board.addShape(noteAt(g.start, style));
         if (g.id) onSelectionChange(new Set([g.id]));
         board.checkpoint();
+        // A new note is there to be written on.
+        const drawn = g.id && !cancelled ? board.getShape(g.id) : null;
+        if (drawn?.type === 'note') editLabel(drawn);
         break;
+      }
       case 'freehand':
         board.simplifyStroke(g.id);
         board.checkpoint();
@@ -531,14 +550,29 @@ export function Canvas({
 
   const onDoubleClick = (e: ReactMouseEvent<HTMLDivElement>) => {
     if (readOnly || (tool !== 'select' && tool !== 'text')) return;
-    const hit = shapeAt(board.getShapes(), worldPoint(e), tolerance);
+    const p = worldPoint(e);
+    const all = board.getShapes();
+    // The inside of an unfilled box doesn't count as a hit, but can be written in.
+    const hit = shapeAt(all, p, tolerance) ?? boxAt(all, p);
     if (hit?.type === 'text') {
       setTextEdit({ id: hit.id, x: hit.x, y: hit.y, value: hit.text, rotation: rotationOf(hit) });
+    } else if (hit && isBox(hit)) {
+      onSelectionChange(new Set([hit.id]));
+      editLabel(hit);
     }
   };
 
   const selected = shapes.filter((s) => selection.has(s.id));
   const editingId = textEdit?.id;
+  const editingShape = editingId ? shapes.find((s) => s.id === editingId) : undefined;
+  const labelled = textEdit?.label && editingShape && isBox(editingShape) ? editingShape : null;
+  // Somebody deleted the box being written in: nothing is left to edit.
+  const labelGone = textEdit?.label === true && !labelled;
+  useEffect(() => {
+    if (!labelGone) return;
+    textEditRef.current = null;
+    setTextEditState(null);
+  }, [labelGone]);
   const peerSelections = peers.flatMap((peer) =>
     shapes.filter((s) => peer.selection.includes(s.id)).map((s) => ({ peer, shape: s })),
   );
@@ -590,7 +624,9 @@ export function Canvas({
         </defs>
         <rect width="100%" height="100%" fill="url(#grid)" />
         <g transform={`scale(${camera.zoom}) translate(${-camera.x} ${-camera.y})`}>
-          {shapes.map((s) => (s.id === editingId ? null : <ShapeView key={s.id} shape={s} />))}
+          {shapes.map((s) =>
+            s.id === editingId && !labelled ? null : <ShapeView key={s.id} shape={s} hideLabel={s.id === editingId} />,
+          )}
           {peerSelections.map(({ peer, shape }) => (
             <SelectionBox
               key={`${peer.clientId}-${shape.id}`}
@@ -643,12 +679,27 @@ export function Canvas({
         </g>
       </svg>
       <Cursors peers={peers} camera={camera} />
-      {textEdit && (
+      {textEdit && labelled && (
         <TextEditor
-          edit={textEdit}
-          camera={camera}
-          fontSize={textEdit.id ? ((board.getShape(textEdit.id) as TextShape | null)?.fontSize ?? fontSize) : fontSize}
-          color={style.stroke}
+          value={textEdit.value}
+          maxLength={MAX_LABEL}
+          className="text-editor label-editor"
+          style={labelEditorStyle({ ...labelled, text: textEdit.value }, camera)}
+          onChange={(value) => setTextEdit({ ...textEdit, value })}
+          onCommit={commitText}
+          onCancel={() => setTextEdit(null)}
+        />
+      )}
+      {textEdit && !textEdit.label && (
+        <TextEditor
+          value={textEdit.value}
+          className="text-editor"
+          style={textEditorStyle(
+            textEdit,
+            camera,
+            (editingShape as TextShape | undefined)?.fontSize ?? fontSize,
+            style,
+          )}
           onChange={(value) => setTextEdit({ ...textEdit, value })}
           onCommit={commitText}
           onCancel={() => setTextEdit(null)}
@@ -760,17 +811,59 @@ function GroupFrame({
   );
 }
 
+/** Places the editor over a free-standing text. */
+function textEditorStyle(edit: TextEdit, camera: Camera, fontSize: number, style: ShapeStyle): CSSProperties {
+  const placed = {
+    left: (edit.x - camera.x) * camera.zoom,
+    top: (edit.y - camera.y) * camera.zoom,
+    fontSize: fontSize * camera.zoom,
+    color: style.stroke,
+  };
+  if (!edit.rotation) return placed;
+  // Rotated text turns about the centre of its box (see geometry.ts), which
+  // moves as the text grows, so the editor is turned about the same live
+  // centre: what you type lines up with what is committed.
+  const { w, h } = textSize(edit.value, fontSize);
+  return {
+    ...placed,
+    transform: `rotate(${edit.rotation}rad)`,
+    transformOrigin: `${(w / 2) * camera.zoom}px ${(h / 2) * camera.zoom}px`,
+  };
+}
+
+/**
+ * Places the editor over the text area of a box, with the font size and
+ * vertical centring the finished label will have for what is typed so far.
+ */
+function labelEditorStyle(shape: BoxShape, camera: Camera): CSSProperties {
+  const box = labelBox(shape);
+  const layout = layoutLabel(shape);
+  const fontSize = layout?.fontSize ?? LABEL_FONT_SIZE;
+  const textHeight = (layout?.lines.length ?? 1) * fontSize * LINE_HEIGHT;
+  const height = box.maxY - box.minY;
+  return {
+    left: (box.minX - camera.x) * camera.zoom,
+    top: (box.minY - camera.y) * camera.zoom,
+    width: (box.maxX - box.minX) * camera.zoom,
+    height: height * camera.zoom,
+    paddingTop: Math.max(0, (height - textHeight) / 2) * camera.zoom,
+    fontSize: fontSize * camera.zoom,
+    color: shape.stroke,
+    transform: shape.rotation ? `rotate(${shape.rotation}rad)` : undefined,
+  };
+}
+
 interface TextEditorProps {
-  edit: TextEdit;
-  camera: Camera;
-  fontSize: number;
-  color: string;
+  value: string;
+  maxLength?: number;
+  className: string;
+  style: CSSProperties;
   onChange(value: string): void;
   onCommit(): void;
   onCancel(): void;
 }
 
-function TextEditor({ edit, camera, fontSize, color, onChange, onCommit, onCancel }: TextEditorProps) {
+function TextEditor({ value, maxLength, className, style, onChange, onCommit, onCancel }: TextEditorProps) {
   const ref = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     const el = ref.current;
@@ -778,32 +871,25 @@ function TextEditor({ edit, camera, fontSize, color, onChange, onCommit, onCance
     el.focus();
     el.setSelectionRange(el.value.length, el.value.length);
   }, []);
-  const left = (edit.x - camera.x) * camera.zoom;
-  const top = (edit.y - camera.y) * camera.zoom;
-  // Rotated text turns about the centre of its box (see geometry.ts), which
-  // moves as the text grows, so the editor is turned about the same live
-  // centre: what you type lines up with what is committed.
-  const turn = edit.rotation ?? 0;
-  const { w, h } = textSize(edit.value, fontSize);
-  const turned = turn
-    ? {
-        transform: `rotate(${turn}rad)`,
-        transformOrigin: `${(w / 2) * camera.zoom}px ${(h / 2) * camera.zoom}px`,
-      }
-    : null;
   return (
     <textarea
-      className="text-editor"
+      className={className}
       aria-label="Text"
       ref={ref}
-      value={edit.value}
-      style={{ left, top, fontSize: fontSize * camera.zoom, color, ...turned }}
-      rows={Math.max(1, edit.value.split('\n').length)}
+      value={value}
+      maxLength={maxLength}
+      style={style}
+      rows={Math.max(1, value.split('\n').length)}
       onPointerDown={(e) => e.stopPropagation()}
+      // Double-clicking a word selects it; the canvas would reopen the editor
+      // with the old text and lose what was typed.
+      onDoubleClick={(e) => e.stopPropagation()}
       onChange={(e) => onChange(e.target.value)}
       onBlur={onCommit}
       onKeyDown={(e) => {
         e.stopPropagation();
+        // Enter and Escape belong to the input method while it is composing.
+        if (e.nativeEvent.isComposing) return;
         if (e.key === 'Escape') onCancel();
         else if (e.key === 'Enter' && !e.shiftKey) {
           e.preventDefault();

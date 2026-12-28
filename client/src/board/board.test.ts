@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { Board, LOCAL_ORIGIN, readShape } from './board';
+import { MAX_LABEL } from './label';
 import type { BoxShape, FreehandShape, LineShape, NewShape, TextShape } from './types';
 
 const style = { stroke: '#111', fill: 'transparent', strokeWidth: 2 };
@@ -427,5 +428,140 @@ describe('Board.restore', () => {
     a.addShape(box(9, 9));
     a.restore(version);
     expect(b.getShapes()).toEqual(version);
+  });
+});
+
+describe('Board shape cache', () => {
+  it('keeps the identity of shapes that did not change, for local and remote edits', () => {
+    const [a, b] = linkedBoards();
+    const ids = a.addShapes([box(0), box(50), box(100)]);
+    const beforeA = a.getShapes();
+    const beforeB = b.getShapes();
+    a.moveShapes([ids[1]!], 5, 0);
+    for (const [board, before] of [
+      [a, beforeA],
+      [b, beforeB],
+    ] as const) {
+      const after = board.getShapes();
+      expect(after[0]).toBe(before[0]);
+      expect(after[1]).not.toBe(before[1]);
+      expect(after[1]).toMatchObject({ x: 55 });
+      expect(after[2]).toBe(before[2]);
+    }
+  });
+
+  it('re-reads a stroke when points are appended deep inside it', () => {
+    const board = new Board(new Y.Doc());
+    const id = board.addShape({ type: 'freehand', x: 0, y: 0, points: [0, 0], ...style });
+    board.getShapes();
+    board.appendPoints(id, [3, 4]);
+    expect((board.getShapes()[0] as FreehandShape).points).toEqual([0, 0, 3, 4]);
+  });
+
+  it('re-reads a shape that was replaced under the same id', () => {
+    const board = new Board(new Y.Doc());
+    board.addShape(box(1), 'same');
+    board.getShapes();
+    board.addShape({ type: 'ellipse', x: 2, y: 2, w: 5, h: 5, ...style }, 'same');
+    expect(board.getShapes()).toMatchObject([{ id: 'same', type: 'ellipse', x: 2 }]);
+  });
+
+  it('never drifts from the document over a long mix of edits, undos and remote changes', () => {
+    const [a, b] = linkedBoards();
+    // A small deterministic generator, so a failure reproduces.
+    let seed = 42;
+    const rand = (n: number) => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return Math.floor((seed / 2147483648) * n);
+    };
+    const fresh = (board: Board) => {
+      const other = new Board(new Y.Doc());
+      Y.applyUpdate(other.doc, Y.encodeStateAsUpdate(board.doc));
+      return other.getShapes();
+    };
+    for (let step = 0; step < 400; step++) {
+      const board = rand(2) ? a : b;
+      const list = board.getShapes();
+      const target = list[rand(list.length || 1)];
+      switch (rand(7)) {
+        case 0:
+          board.addShape(box(rand(100), rand(100)));
+          break;
+        case 1:
+          board.addShape({ type: 'freehand', x: 0, y: 0, points: [0, 0, 1, 1], ...style });
+          break;
+        case 2:
+          if (target) board.moveShapes([target.id], rand(9) - 4, 1);
+          break;
+        case 3:
+          if (target?.type === 'freehand') board.appendPoints(target.id, [rand(50), rand(50)]);
+          break;
+        case 4:
+          if (target && list.length > 5) board.deleteShapes([target.id]);
+          break;
+        case 5:
+          if (target) board.sendToBack([target.id]);
+          break;
+        case 6:
+          board.checkpoint();
+          if (rand(3)) board.undo();
+          else board.redo();
+          break;
+      }
+      if (step % 20 === 0) {
+        expect(a.getShapes()).toEqual(fresh(a));
+        expect(b.getShapes()).toEqual(a.getShapes());
+      }
+    }
+    expect(a.getShapes().length).toBeGreaterThan(0);
+  });
+});
+
+describe('text in boxes', () => {
+  const note = (text?: string): NewShape => ({ type: 'note', x: 0, y: 0, w: 100, h: 100, ...style, text });
+
+  it('reads the text of notes, rectangles and ellipses, and leaves it out when empty', () => {
+    const board = new Board(new Y.Doc());
+    const a = board.addShape(note('hello'));
+    const b = board.addShape({ ...box(), text: '' } as NewShape);
+    expect(board.getShape(a)).toMatchObject({ type: 'note', text: 'hello' });
+    expect(board.getShape(b)).not.toHaveProperty('text');
+  });
+
+  it("ignores a peer's malformed text and caps its length", () => {
+    const board = new Board(new Y.Doc());
+    const id = board.addShape(note());
+    board.updateShape(id, { text: 42 });
+    expect(board.getShape(id)).not.toBeNull();
+    expect(board.getShape(id)).not.toHaveProperty('text');
+    board.updateShape(id, { text: 'x'.repeat(5000) });
+    expect((board.getShape(id) as BoxShape).text).toHaveLength(MAX_LABEL);
+  });
+
+  it('merges writing in a note with a peer resizing and recolouring it', () => {
+    const docs = [new Y.Doc(), new Y.Doc()] as const;
+    const [a, b] = [new Board(docs[0]), new Board(docs[1])];
+    const id = a.addShape(note());
+    Y.applyUpdate(docs[1], Y.encodeStateAsUpdate(docs[0]));
+    a.updateShape(id, { text: 'agenda' });
+    b.resizeShape(id, { x: 0, y: 0, w: 300, h: 200 });
+    b.setStyle([id], { fill: '#b2f2bb' });
+    Y.applyUpdate(docs[1], Y.encodeStateAsUpdate(docs[0]));
+    Y.applyUpdate(docs[0], Y.encodeStateAsUpdate(docs[1]));
+    for (const board of [a, b]) {
+      expect(board.getShape(id)).toMatchObject({ text: 'agenda', w: 300, h: 200, fill: '#b2f2bb' });
+    }
+  });
+
+  it('restores a version from before a box had text', () => {
+    const board = new Board(new Y.Doc());
+    const id = board.addShape(note());
+    const saved = structuredClone(board.getShapes());
+    board.updateShape(id, { text: 'later' });
+    expect(board.restore(saved)).toEqual({ added: 0, removed: 0, changed: 1 });
+    expect(board.getShape(id)).not.toHaveProperty('text');
+    // Text that was cleared again already reads as none, so nothing changed.
+    board.updateShape(id, { text: '' });
+    expect(board.restore(saved)).toEqual({ added: 0, removed: 0, changed: 0 });
   });
 });
