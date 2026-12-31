@@ -8,6 +8,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import type { Board } from '../board/board';
+import { aimedArrow, anchorPoint, bindingAt, followsMove } from '../board/connect';
 import { panBy, screenToWorld, zoomAt, type Camera } from '../board/camera';
 import { isDragTool, MIN_DRAG_PX, noteAt, shapeFromDrag, type DragTool } from '../board/draft';
 import {
@@ -52,7 +53,7 @@ import {
   type SpacingGuide,
   type Gap,
 } from '../board/snap';
-import type { Bounds, BoxShape, Point, Shape, ShapeStyle, TextShape, Tool } from '../board/types';
+import type { Binding, Bounds, BoxShape, NewShape, Point, Shape, ShapeStyle, TextShape, Tool } from '../board/types';
 import type { Peer } from '../collab/presence';
 import { Cursors } from './Cursors';
 import { ShapeView } from './ShapeView';
@@ -60,7 +61,15 @@ import { ShapeView } from './ShapeView';
 type Gesture =
   | { kind: 'none' }
   | { kind: 'pan'; last: Point }
-  | { kind: 'draw'; tool: DragTool; id: string | null; start: Point; startScreen: Point }
+  | {
+      kind: 'draw';
+      tool: DragTool;
+      id: string | null;
+      start: Point;
+      startScreen: Point;
+      /** The box an arrow starts from, if it was drawn out of one. */
+      from: Binding | null;
+    }
   | { kind: 'freehand'; id: string }
   | {
       kind: 'move';
@@ -129,6 +138,8 @@ const SELECTION_PAD = 4;
 /** Resize handle size and grab radius, in screen pixels. */
 const HANDLE_PX = 8;
 const HANDLE_GRAB_PX = 9;
+/** An arrow's end attaches to a box within this many screen pixels of it. */
+const ATTACH_PX = 8;
 /** How far the rotation handle sits above the top edge, in screen pixels. */
 const ROTATE_OFFSET_PX = 24;
 
@@ -165,6 +176,8 @@ export function Canvas({
   const [hoverHandle, setHoverHandle] = useState<Handle | null>(null);
   const [guides, setGuides] = useState<Guide[]>([]);
   const [spacing, setSpacing] = useState<SpacingGuide[]>([]);
+  /** Boxes the arrow being drawn (or about to be) attaches to, outlined. */
+  const [attachTo, setAttachTo] = useState<string[]>([]);
   // The gesture lives in a ref; some of what it draws (a turning group
   // frame) has to be redrawn when it ends even if the board didn't change.
   const [, rerender] = useReducer((n: number) => n + 1, 0);
@@ -239,6 +252,15 @@ export function Canvas({
   const handleUnder = (target: HandleTarget | null, p: Point): Handle | null =>
     target ? closestHandle(target.handles, p, HANDLE_GRAB_PX / camera.zoom) : null;
 
+  /** What an arrow end at `p` would attach to. Alt (Option) leaves it free. */
+  const attachmentAt = (p: Point, e: { altKey: boolean }): Binding | null =>
+    e.altKey ? null : bindingAt(board.getShapes(), p, ATTACH_PX / camera.zoom);
+
+  const showAttach = (...ends: (Binding | null)[]) => {
+    const ids = ends.flatMap((b) => (b ? [b.id] : []));
+    setAttachTo((prev) => (prev.length === ids.length && prev.every((id, i) => id === ids[i]) ? prev : ids));
+  };
+
   const eraseAt = (p: Point) => {
     const hit = shapeAt(board.getShapes(), p, tolerance);
     if (hit) board.deleteShapes([hit.id]);
@@ -289,6 +311,7 @@ export function Canvas({
     }
     rootRef.current?.setPointerCapture?.(e.pointerId);
     const p = worldPoint(e);
+    showAttach();
 
     if (e.button === 1 || tool === 'hand' || spaceHeld) {
       gesture.current = { kind: 'pan', last: screenPoint(e) };
@@ -299,7 +322,8 @@ export function Canvas({
 
     if (isDragTool(tool)) {
       board.checkpoint();
-      gesture.current = { kind: 'draw', tool, id: null, start: p, startScreen: screenPoint(e) };
+      const from = tool === 'arrow' ? attachmentAt(p, e) : null;
+      gesture.current = { kind: 'draw', tool, id: null, start: p, startScreen: screenPoint(e), from };
       return;
     }
 
@@ -341,7 +365,9 @@ export function Canvas({
               kind: 'resize',
               id: target.shape.id,
               handle,
-              original: target.shape,
+              // Shift locks an arrow's angle around the spot its other end aims at.
+              original:
+                target.shape.type === 'arrow' ? aimedArrow(target.shape, (id) => board.getShape(id)) : target.shape,
               snap: buildSnapIndex(board.getShapes(), new Set([target.shape.id]), viewBounds()),
             };
           } else if (isCorner(handle)) {
@@ -377,8 +403,13 @@ export function Canvas({
               ids: [...ids],
               start: p,
               applied: { x: 0, y: 0 },
-              bounds: groupBounds(all.filter((s) => ids.has(s.id))),
-              snap: buildSnapIndex(all, ids, viewBounds()),
+              // Arrows pulled along by a box stretch as it moves, so they neither snap nor get snapped to.
+              bounds: groupBounds(all.filter((s) => ids.has(s.id) && !followsMove(s, ids))),
+              snap: buildSnapIndex(
+                all,
+                new Set(all.filter((s) => ids.has(s.id) || followsMove(s, ids)).map((s) => s.id)),
+                viewBounds(),
+              ),
               moved: false,
             };
           }
@@ -410,9 +441,18 @@ export function Canvas({
         const s = screenPoint(e);
         const far = Math.hypot(s.x - g.startScreen.x, s.y - g.startScreen.y) >= MIN_DRAG_PX;
         if (!g.id && !far) return;
-        const draft = shapeFromDrag(g.tool, g.start, p, style, e.shiftKey);
-        if (!g.id) g.id = board.addShape(draft);
-        else board.updateShape(g.id, draft);
+        let from = g.from;
+        // Shift locks the angle, so the end goes where the lock puts it.
+        let to = g.tool === 'arrow' && !e.shiftKey ? attachmentAt(p, e) : null;
+        // An arrow drawn inside one box belongs to neither side of it.
+        if (from && from.id === to?.id) from = to = null;
+        const box = from && board.getShape(from.id);
+        const start = box && isBox(box) ? anchorPoint(box, from!) : g.start;
+        const draft = shapeFromDrag(g.tool, start, p, style, e.shiftKey);
+        if (!g.id)
+          g.id = board.addShape({ ...draft, ...(from && { start: from }), ...(to && { end: to }) } as NewShape);
+        else board.updateShape(g.id, g.tool === 'arrow' ? { ...draft, start: from, end: to } : draft);
+        showAttach(from, to);
         return;
       }
       case 'freehand': {
@@ -448,6 +488,18 @@ export function Canvas({
         const threshold = SNAP_PX / camera.zoom;
         const o = g.original;
         let pointer = p;
+        if (o.type === 'arrow' && (g.handle === 'start' || g.handle === 'end')) {
+          const other = g.handle === 'start' ? o.end : o.start;
+          const found = e.shiftKey ? null : attachmentAt(p, e);
+          const to = found && found.id !== other?.id ? found : null;
+          showAttach(to);
+          if (to) {
+            const at = g.handle === 'start' ? { x1: p.x, y1: p.y } : { x2: p.x, y2: p.y };
+            board.updateShape(g.id, { ...at, [g.handle]: to });
+            setGuides((prev) => (prev.length === 0 ? prev : []));
+            return;
+          }
+        }
         if (snapping && (o.type === 'line' || o.type === 'arrow')) {
           // Shift locks the angle instead.
           if (!e.shiftKey) pointer = snapPoint(g.snap, p, threshold);
@@ -456,7 +508,9 @@ export function Canvas({
           pointer = snapResize(g.snap, localBounds(o), g.handle, p, threshold, e.shiftKey || text, text);
         }
         const patch = resizeShape(o, g.handle, pointer, e.shiftKey);
-        board.resizeShape(g.id, patch);
+        // Dragged off its box, an arrow's end comes loose.
+        if (o.type === 'arrow') board.updateShape(g.id, { ...patch, [g.handle]: null });
+        else board.resizeShape(g.id, patch);
         const after = { ...o, ...patch } as Shape;
         let next: Guide[] = [];
         if (snapping && (after.type === 'line' || after.type === 'arrow')) {
@@ -497,6 +551,7 @@ export function Canvas({
         eraseAt(p);
         return;
       case 'none': {
+        if (tool === 'arrow' && !readOnly) showAttach(attachmentAt(p, e));
         const handle = handleUnder(handleTarget(), p);
         if (handle !== hoverHandle) setHoverHandle(handle);
         return;
@@ -507,6 +562,7 @@ export function Canvas({
   const endGesture = (e: ReactPointerEvent<HTMLDivElement>) => {
     const g = gesture.current;
     gesture.current = { kind: 'none' };
+    showAttach();
     switch (g.kind) {
       case 'draw': {
         const cancelled = e.type === 'pointercancel';
@@ -606,7 +662,10 @@ export function Canvas({
       onPointerMove={onPointerMove}
       onPointerUp={endGesture}
       onPointerCancel={endGesture}
-      onPointerLeave={() => onCursorMove(null)}
+      onPointerLeave={() => {
+        onCursorMove(null);
+        if (gesture.current.kind === 'none') showAttach();
+      }}
       onDoubleClick={onDoubleClick}
     >
       <svg className="canvas-svg" width="100%" height="100%">
@@ -639,6 +698,10 @@ export function Canvas({
           {selected.map((s) => (
             <SelectionBox key={s.id} shape={s} color="var(--accent)" zoom={camera.zoom} />
           ))}
+          {(tool === 'arrow' || g.kind === 'resize') &&
+            shapes
+              .filter((s) => attachTo.includes(s.id))
+              .map((s) => <AttachOutline key={s.id} shape={s} zoom={camera.zoom} />)}
           {showHandles && single && (
             <Handles handles={handlesFor(single, rotateOffset)} zoom={camera.zoom} testPrefix="resize-handle" />
           )}
@@ -737,6 +800,25 @@ function SelectionBox({
       pointerEvents="none"
       data-testid={dashed ? 'peer-selection' : 'selection'}
     />
+  );
+}
+
+/** Outlines a box an arrow is about to attach to. */
+function AttachOutline({ shape, zoom }: { shape: Shape; zoom: number }) {
+  const b = localBounds(shape);
+  const common = {
+    transform: rotationTransform(shape),
+    className: 'attach-outline',
+    strokeWidth: 3 / zoom,
+    pointerEvents: 'none' as const,
+    'data-testid': 'attach-outline',
+  };
+  const w = b.maxX - b.minX;
+  const h = b.maxY - b.minY;
+  return shape.type === 'ellipse' ? (
+    <ellipse cx={b.minX + w / 2} cy={b.minY + h / 2} rx={w / 2} ry={h / 2} {...common} />
+  ) : (
+    <rect x={b.minX} y={b.minY} width={w} height={h} rx={4} {...common} />
   );
 }
 

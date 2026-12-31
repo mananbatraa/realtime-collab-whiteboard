@@ -7,7 +7,7 @@ import { Bench } from 'tinybench';
 import { it } from 'vitest';
 import * as Y from 'yjs';
 import { Board } from './board';
-import type { NewShape } from './types';
+import type { BatchShape, NewShape } from './types';
 
 /** Mostly boxes, with a 60-point pen stroke in every tenth place. */
 function shapes(n: number): NewShape[] {
@@ -19,11 +19,29 @@ function shapes(n: number): NewShape[] {
   });
 }
 
+/** Every shape a box, with an attached arrow between each pair of neighbours. */
+function diagram(n: number): BatchShape[] {
+  const style = { stroke: '#000', fill: 'none', strokeWidth: 2 };
+  const boxes = Array.from({ length: n / 2 }, (_, i): BatchShape => {
+    return { type: 'rect', x: (i % 250) * 80, y: Math.floor(i / 250) * 80, w: 40, h: 40, ref: `${i}`, ...style };
+  });
+  const arrows = boxes.map((_, i): BatchShape => {
+    const [start, end] = [i, (i + 1) % boxes.length].map((at) => ({ id: `${at}`, u: 0.5, v: 0.5 }));
+    return { type: 'arrow', x1: 0, y1: 0, x2: 0, y2: 0, start, end, ...style };
+  });
+  return [...boxes, ...arrows];
+}
+
 it('board drag benchmark', async () => {
   const rows: Record<string, string>[] = [];
-  for (const n of [1_000, 10_000]) {
+  for (const [n, kind] of [
+    [1_000, 'mixed'],
+    [10_000, 'mixed'],
+    [1_000, 'half attached arrows'],
+    [10_000, 'half attached arrows'],
+  ] as const) {
     const board = new Board(new Y.Doc());
-    const [first] = board.addShapes(shapes(n));
+    const [first] = board.addShapes(kind === 'mixed' ? shapes(n) : diagram(n));
     board.getShapes();
     let kept = 0;
     const b = new Bench({ time: 1000 });
@@ -38,6 +56,7 @@ it('board drag benchmark', async () => {
     if (result?.state !== 'completed') throw new Error('benchmark did not complete');
     rows.push({
       shapes: n.toLocaleString('en'),
+      board: kind,
       'move one shape and re-read the board': `${result.latency.mean.toFixed(3)} ms`,
       'shapes React can skip': `${kept.toLocaleString('en')} of ${n.toLocaleString('en')}`,
     });

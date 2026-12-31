@@ -76,6 +76,12 @@ button {
   stroke: var(--snap);
 }
 
+.attach-outline {
+  fill: none;
+  stroke: var(--accent);
+  opacity: 0.6;
+}
+
 .marquee {
   fill: var(--accent-soft);
   fill-opacity: 0.4;

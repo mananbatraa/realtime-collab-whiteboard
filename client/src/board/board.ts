@@ -1,8 +1,10 @@
 import * as Y from 'yjs';
+import { translateShape } from './clipboard';
+import { followsMove, readBinding, resolveArrow, sameBinding } from './connect';
 import { normalizeAngle, simplifyPoints } from './geometry';
 import { MAX_LABEL } from './label';
 import type { PatchSet, ResizePatch } from './resize';
-import type { NewShape, Shape, ShapeStyle } from './types';
+import type { BatchShape, Binding, LineShape, NewShape, Shape, ShapeStyle } from './types';
 
 /**
  * Transaction origin for edits made by this client. The UndoManager only
@@ -25,6 +27,9 @@ const NUMBER_FIELDS: Record<Shape['type'], readonly string[]> = {
 /** Shapes that can carry an optional `rotation` field. */
 const ROTATABLE: ReadonlySet<string> = new Set(['rect', 'ellipse', 'note', 'freehand', 'text']);
 
+/** The fields that attach an arrow's ends to boxes. */
+const ENDS = ['start', 'end'] as const;
+
 const isFiniteNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
 /** Number fields a resize or rotation may write on a shape of this type. */
@@ -35,7 +40,8 @@ function geometryFields(type: unknown): readonly string[] {
 
 /**
  * Reads a shape out of its Y.Map. Returns null for anything malformed, so a
- * buggy or malicious peer can't crash every other client's renderer.
+ * buggy or malicious peer can't crash every other client's renderer. An
+ * attached arrow comes back with its stored coordinates (see `resolveArrow`).
  */
 export function readShape(id: string, m: YShape): Shape | null {
   const type = m.get('type');
@@ -60,6 +66,12 @@ export function readShape(id: string, m: YShape): Shape | null {
     if (isFiniteNumber(rotation)) {
       const r = normalizeAngle(rotation);
       if (r !== 0) out.rotation = r;
+    }
+  }
+  if (t === 'arrow') {
+    for (const key of ENDS) {
+      const binding = readBinding(m.get(key));
+      if (binding) out[key] = binding;
     }
   }
   if (t === 'freehand') {
@@ -106,6 +118,8 @@ export class Board {
   private cache: Shape[] | null = null;
   /** Every shape as last read (null = malformed). Only shapes that change are read again. */
   private readonly read = new Map<string, Shape | null>();
+  /** Attached arrows as drawn, with the boxes they were worked out from. */
+  private readonly drawn = new WeakMap<Shape, { boxes: (Shape | null | undefined)[]; arrow: LineShape }>();
   private readonly listeners = new Set<() => void>();
 
   constructor(readonly doc: Y.Doc) {
@@ -144,7 +158,8 @@ export class Board {
   /**
    * All valid shapes, bottom to top. Cached until the next change, and a
    * shape that didn't change keeps its object identity, so dragging one shape
-   * on a big board re-renders that shape and not the whole board.
+   * on a big board re-renders that shape (and arrows attached to it) and not
+   * the whole board.
    */
   getShapes = (): Shape[] => {
     if (!this.cache) {
@@ -157,15 +172,35 @@ export class Board {
         }
         if (s) list.push(s);
       });
+      // Boxes are all read by now, so arrows can be placed between them.
+      for (let i = 0; i < list.length; i++) list[i] = this.place(list[i]!);
       list.sort((a, b) => a.z - b.z || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
       this.cache = list;
     }
     return this.cache;
   };
 
-  getShape(id: string): Shape | null {
+  /** An attached arrow where it is drawn now; the same object until it or its boxes change. */
+  private place(shape: Shape): Shape {
+    if (shape.type !== 'arrow' || (!shape.start && !shape.end)) return shape;
+    const lookup = (id: string) => this.read.get(id);
+    const boxes = [shape.start && lookup(shape.start.id), shape.end && lookup(shape.end.id)];
+    const known = this.drawn.get(shape);
+    if (known && known.boxes[0] === boxes[0] && known.boxes[1] === boxes[1]) return known.arrow;
+    const arrow = resolveArrow(shape, lookup);
+    this.drawn.set(shape, { boxes, arrow });
+    return arrow;
+  }
+
+  /** A shape as stored, read from the document rather than the cache. */
+  private stored = (id: string): Shape | null => {
     const m = this.shapes.get(id);
     return m ? readShape(id, m) : null;
+  };
+
+  getShape(id: string): Shape | null {
+    const shape = this.stored(id);
+    return shape?.type === 'arrow' ? resolveArrow(shape, this.stored) : shape;
   }
 
   private topZ(): number {
@@ -204,26 +239,44 @@ export class Board {
 
   /**
    * Adds several shapes on top of the stack in one transaction, keeping their
-   * order (first = lowest). Used by paste; returns the new ids.
+   * order (first = lowest). Used by paste and duplicate; returns the new ids.
+   * Arrows attached to a shape of the batch (by its `ref`) are attached to
+   * the new copy; other attachments are dropped.
    */
-  addShapes(shapes: readonly NewShape[]): string[] {
+  addShapes(shapes: readonly BatchShape[]): string[] {
     const ids = shapes.map(() => newId());
     if (shapes.length === 0) return ids;
+    const byRef = new Map<string, string>();
+    shapes.forEach(({ ref }, i) => {
+      if (ref !== undefined) byRef.set(ref, ids[i]!);
+    });
+    const attach = ({ ref: _ref, ...shape }: BatchShape): NewShape => {
+      if (!('x1' in shape)) return shape as NewShape;
+      const { start, end, ...rest } = shape;
+      const renamed = (b?: Binding) => (b && byRef.has(b.id) ? { ...b, id: byRef.get(b.id)! } : undefined);
+      const [from, to] = [renamed(start), renamed(end)];
+      return { ...rest, ...(from && { start: from }), ...(to && { end: to }) };
+    };
     this.transact(() => {
       let z = this.topZ();
-      shapes.forEach((shape, i) => this.insert(shape, ids[i]!, ++z));
+      shapes.forEach((shape, i) => this.insert(attach(shape), ids[i]!, ++z));
     });
     return ids;
   }
 
-  /** Sets fields on a shape; unknown ids are ignored (it may have been deleted by a peer). */
+  /** Sets fields on a shape (null removes an optional one); unknown ids are ignored (it may have been deleted by a peer). */
   updateShape(id: string, patch: ShapePatch): void {
     const m = this.shapes.get(id);
     if (!m) return;
     this.transact(() => {
       for (const [key, value] of Object.entries(patch)) {
         if (key === 'id' || key === 'type' || key === 'points') continue;
-        if (value !== undefined && m.get(key) !== value) m.set(key, value);
+        if (value === undefined || m.get(key) === value) continue;
+        if (value === null) {
+          if (m.has(key)) m.delete(key);
+        } else if (typeof value !== 'object' || !sameBinding(m.get(key), value)) {
+          m.set(key, value);
+        }
       }
     });
   }
@@ -290,10 +343,15 @@ export class Board {
     });
   }
 
+  /**
+   * Moves shapes. An attached arrow follows its boxes: moved along with one of
+   * them it stays attached to both, but moved on its own it comes off them.
+   */
   moveShapes(ids: Iterable<string>, dx: number, dy: number): void {
     if (dx === 0 && dy === 0) return;
+    const moving = new Set(ids);
     this.transact(() => {
-      for (const id of ids) {
+      for (const id of moving) {
         const m = this.shapes.get(id);
         const type = m?.get('type');
         if (!m) continue;
@@ -302,10 +360,21 @@ export class Board {
           if (isFiniteNumber(v)) m.set(key, v + d);
         };
         if (type === 'line' || type === 'arrow') {
-          shift('x1', dx);
-          shift('y1', dy);
-          shift('x2', dx);
-          shift('y2', dy);
+          const arrow = type === 'arrow' ? (this.getShape(id) as LineShape | null) : null;
+          const follows = arrow !== null && followsMove(arrow, moving);
+          if (arrow && !follows && (arrow.start || arrow.end)) {
+            const { x1, y1, x2, y2 } = arrow;
+            this.updateShape(id, { x1, y1, x2, y2, start: null, end: null });
+          }
+          // A following arrow's attached ends move with their boxes.
+          if (!follows || !arrow.start) {
+            shift('x1', dx);
+            shift('y1', dy);
+          }
+          if (!follows || !arrow.end) {
+            shift('x2', dx);
+            shift('y2', dy);
+          }
         } else {
           shift('x', dx);
           shift('y', dy);
@@ -320,26 +389,33 @@ export class Board {
     });
   }
 
+  /**
+   * Deletes shapes. Arrows attached to a deleted box stay where they are
+   * drawn: the coordinates are written down, and the attachment is kept so
+   * undoing the delete picks the arrow up again.
+   */
   deleteShapes(ids: Iterable<string>): void {
+    const gone = new Set(ids);
+    const left = this.getShapes().filter((s): s is LineShape => !gone.has(s.id) && followsMove(s, gone));
     this.transact(() => {
-      for (const id of ids) this.shapes.delete(id);
+      for (const { id, start, end, x1, y1, x2, y2 } of left) {
+        if (start && gone.has(start.id)) this.updateShape(id, { x1, y1 });
+        if (end && gone.has(end.id)) this.updateShape(id, { x2, y2 });
+      }
+      for (const id of gone) this.shapes.delete(id);
     });
   }
 
   /** Copies shapes, offset by (dx, dy). Returns the new ids. */
   duplicate(ids: Iterable<string>, dx = 16, dy = 16): string[] {
-    const created: string[] = [];
-    this.transact(() => {
-      for (const id of ids) {
-        const s = this.getShape(id);
-        if (!s) continue;
-        const { id: _id, z: _z, ...rest } = s;
-        const copyId = this.addShape(rest as NewShape);
-        this.moveShapes([copyId], dx, dy);
-        created.push(copyId);
-      }
-    });
-    return created;
+    const copies: BatchShape[] = [];
+    for (const id of ids) {
+      const s = this.getShape(id);
+      if (!s) continue;
+      const { id: ref, z: _z, ...rest } = s;
+      copies.push({ ...translateShape(rest as NewShape, dx, dy), ref });
+    }
+    return this.addShapes(copies);
   }
 
   bringToFront(ids: Iterable<string>): void {
@@ -399,7 +475,14 @@ export class Board {
           if (key in current) changed = true;
           m.delete(key);
         }
+        // An end attached to the same box as before is already in the right place.
+        const attached = (end: (typeof ENDS)[number]) => {
+          const binding = (fields as Partial<LineShape>)[end];
+          return !!binding && wanted.has(binding.id) && sameBinding(binding, (current as Partial<LineShape>)[end]);
+        };
+        const placed = [...(attached('start') ? ['x1', 'y1'] : []), ...(attached('end') ? ['x2', 'y2'] : [])];
         for (const [key, value] of Object.entries({ ...fields, z })) {
+          if (placed.includes(key)) continue;
           if (key === 'points') {
             const pts = m.get('points') as Y.Array<number>;
             const next = value as number[];
@@ -409,7 +492,7 @@ export class Board {
               pts.push(next);
               changed = true;
             }
-          } else if (m.get(key) !== value) {
+          } else if (m.get(key) !== value && !(typeof value === 'object' && sameBinding(m.get(key), value))) {
             m.set(key, value);
             changed = true;
           }

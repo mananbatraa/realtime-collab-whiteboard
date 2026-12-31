@@ -1147,3 +1147,76 @@ describe('Whiteboard sticky notes and labels', () => {
     noEditor();
   });
 });
+
+describe('Arrows attached to boxes', () => {
+  const plain = { stroke: '#000', fill: 'transparent', strokeWidth: 2 };
+  function withBoxes() {
+    const s = setup();
+    const a = s.add({ type: 'rect', x: 100, y: 100, w: 100, h: 100, ...plain });
+    const b = s.add({ type: 'rect', x: 400, y: 100, w: 100, h: 100, ...plain });
+    const arrow = () => s.board.getShapes().find((x) => x.type === 'arrow') as LineShape;
+    return { ...s, a, b, arrow };
+  }
+
+  it('attaches both ends when drawn from box to box, and follows a dragged box', () => {
+    const { board, drag, key, a, b, arrow } = withBoxes();
+    key('a');
+    drag([150, 150], [450, 150]);
+    expect(arrow()).toMatchObject({ start: { id: a }, end: { id: b }, x1: 205, y1: 150, x2: 395, y2: 150 });
+    key('v');
+    drag([400, 120], [400, 420]);
+    expect(board.getShape(b)).toMatchObject({ y: 400 });
+    expect(arrow().y2).toBeGreaterThan(300);
+    expect(board.shapes.get(arrow().id)!.get('y2')).toBe(150); // nothing written
+    // Drawing it was one undo step.
+    act(() => board.undo());
+    act(() => board.undo());
+    expect(arrow()).toBeUndefined();
+  });
+
+  it('outlines the box under the pointer, and stops when the drag ends', () => {
+    const { canvas, key } = withBoxes();
+    key('a');
+    fireEvent.pointerMove(canvas, { clientX: 150, clientY: 150 });
+    expect(screen.getAllByTestId('attach-outline')).toHaveLength(1);
+    fireEvent.pointerDown(canvas, { button: 0, clientX: 150, clientY: 150 });
+    fireEvent.pointerMove(canvas, { clientX: 450, clientY: 150 });
+    expect(screen.getAllByTestId('attach-outline')).toHaveLength(2);
+    fireEvent.pointerUp(canvas, {});
+    expect(screen.queryByTestId('attach-outline')).toBeNull();
+  });
+
+  it('leaves arrows inside one box, plain lines and Alt drags loose', () => {
+    const { board, canvas, drag, key, arrow } = withBoxes();
+    key('a');
+    drag([120, 120], [180, 180]);
+    expect(arrow()).toMatchObject({ x1: 120, y1: 120, x2: 180, y2: 180 });
+    expect(arrow()).not.toHaveProperty('start');
+    act(() => board.undo());
+    fireEvent.pointerDown(canvas, { button: 0, clientX: 150, clientY: 150, altKey: true });
+    fireEvent.pointerMove(canvas, { clientX: 450, clientY: 160, altKey: true });
+    fireEvent.pointerUp(canvas, {});
+    expect(arrow()).toMatchObject({ x1: 150, y1: 150, x2: 450, y2: 160 });
+    expect(arrow()).not.toHaveProperty('end');
+    key('l');
+    drag([150, 150], [450, 170]);
+    const line = board.getShapes().find((s) => s.type === 'line')!;
+    expect(line).toMatchObject({ x1: 150, y1: 150, x2: 450, y2: 170 });
+  });
+
+  it('detaches and re-attaches by dragging an end handle', () => {
+    const { drag, key, a, b, arrow } = withBoxes();
+    key('a');
+    drag([150, 150], [450, 150]);
+    key('v');
+    drag([395, 150], [300, 300]);
+    expect(arrow()).toMatchObject({ start: { id: a }, x2: 300, y2: 300 });
+    expect(arrow()).not.toHaveProperty('end');
+    drag([300, 300], [450, 150]);
+    expect(arrow()).toMatchObject({ start: { id: a }, end: { id: b }, x2: 395, y2: 150 });
+    // Both ends can't sit on one box.
+    drag([395, 150], [150, 180]);
+    expect(arrow()).toMatchObject({ start: { id: a }, x2: 150, y2: 180 });
+    expect(arrow()).not.toHaveProperty('end');
+  });
+});
