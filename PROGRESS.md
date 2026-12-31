@@ -2,6 +2,32 @@
 
 Handoff notes between build runs. Newest first.
 
+## 2026-12-31, improvement run: arrows attached to boxes
+
+Picked up the first idea from the last run.
+
+**Done**
+
+- `client/src/board/connect.ts`: an arrow's `start` and `end` can hold `{ id, u, v }`: a box and the spot in it to aim at. `resolveArrow` works out the drawn endpoints from the boxes' current geometry, so moving a box writes nothing to its arrows. Only arrows attach; lines stay loose.
+- `Board.getShapes` and `getShape` return arrows already resolved, so rendering, hit-testing, export, snapping and history previews needed no change. `readShape` alone returns the stored coordinates.
+- `Board`: `deleteShapes` writes down where arrows were drawn but keeps the (dangling) attachment, so undo re-attaches. `moveShapes` keeps an arrow attached if one of its boxes moves too, otherwise detaches it. `updateShape` takes `null` to remove an optional field. `addShapes` takes a `ref` per shape to re-link arrows inside a pasted or duplicated batch.
+- `Canvas.tsx`: attach while drawing or dragging an end handle, outline of the target box, Alt to leave loose. Shift (angle lock) doesn't attach the dragged end. Arrows pulled along by a moving box are left out of snapping.
+- `board.bench.ts` also measures a board where half the shapes are attached arrows.
+
+**Known limit:** if someone undoes the _creation_ of a box a peer's arrow is attached to, the arrow falls back to the coordinates it was last stored with, which may be out of date.
+
+**Test status:** all passing locally.
+
+- server vitest: 112 (unchanged)
+- client vitest: 362 (was 334)
+- Playwright e2e: 25 (was 24)
+- lint, prettier, `tsc --noEmit` (both workspaces): clean
+
+**Ideas next**
+
+1. Collaborative text inside notes (`Y.Text`), so two people can write in one note at once.
+2. Elbow (right-angled) arrows, and labels on arrows.
+
 ## 2026-12-25, improvement run: sticky notes and labels, cheaper drags
 
 Picked up the sticky note idea from the earlier runs.
